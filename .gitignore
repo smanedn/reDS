@@ -1,0 +1,49 @@
+# Build outputs & IDE files
+build/
+cmake-build-*/
+out/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+*.log
+*.err
+build_*.log
+build_*.err
+st.out
+st.err
+selftest_out/
+
+# Copyrighted ROMs, saves, savestates, and local user data
+roms/
+ROM/
+*.nds
+*.srl
+*.sav
+*.mln
+*.ml1
+*.ml2
+*.ml3
+*.ml4
+*.ml5
+*.ml6
+*.ml7
+*.ml8
+states/
+clips/
+dumps/
+videoTest/
+*.mp4
+*.mkv
+*.avi
+*.mov
+
+# Local runtime config & third-party binaries
+melonDS-1.1-windows-x86_64/
+reds_config.json
+imgui.ini
+
+# OS junk
+.DS_Store
+Thumbs.db
