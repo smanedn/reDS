@@ -62,6 +62,11 @@ void AssetManager::Shutdown()
             GLuint t = info.glTexId;
             glDeleteTextures(1, &t);
         }
+        if (info.foliageSolidTexId)
+        {
+            GLuint t = info.foliageSolidTexId;
+            glDeleteTextures(1, &t);
+        }
     }
     texCache_.clear();
 
@@ -485,6 +490,86 @@ uint32_t AssetManager::ResolveDSTexture(const melonDS::GPU& gpu,
     info.glTexId = UploadRGBA(rgba.data(), outW, outH, false, anisotropic);
     info.width = outW;
     info.height = outH;
+
+    // For genuine green foliage cutout sprites, build a solid dilated opaque copy so volumetric
+    // 3D bush domes NEVER have transparent cutout holes or dark fringe edges eaten out of them!
+    if (info.isFoliageCutout && outW > 0 && outH > 0)
+    {
+        std::vector<uint8_t> solid = rgba;
+        uint64_t sumR = 0, sumG = 0, sumB = 0, cnt = 0;
+        for (int i = 0; i < outW * outH; ++i)
+        {
+            if (solid[i * 4 + 3] >= 128)
+            {
+                sumR += solid[i * 4 + 0];
+                sumG += solid[i * 4 + 1];
+                sumB += solid[i * 4 + 2];
+                ++cnt;
+                solid[i * 4 + 3] = 255;
+            }
+            else
+            {
+                solid[i * 4 + 3] = 0;
+            }
+        }
+        std::vector<uint8_t> next = solid;
+        int maxPasses = std::min(std::max(outW, outH), 16);
+        for (int pass = 0; pass < maxPasses; ++pass)
+        {
+            bool changed = false;
+            for (int y = 0; y < outH; ++y)
+            {
+                for (int x = 0; x < outW; ++x)
+                {
+                    int idx = (y * outW + x) * 4;
+                    if (solid[idx + 3] >= 128) continue;
+                    int nr = 0, ng = 0, nb = 0, nc = 0;
+                    const int dx[4] = {-1, 1, 0, 0};
+                    const int dy[4] = {0, 0, -1, 1};
+                    for (int k = 0; k < 4; ++k)
+                    {
+                        int nx = x + dx[k], ny = y + dy[k];
+                        if (nx >= 0 && nx < outW && ny >= 0 && ny < outH)
+                        {
+                            int nidx = (ny * outW + nx) * 4;
+                            if (solid[nidx + 3] >= 128)
+                            {
+                                nr += solid[nidx + 0];
+                                ng += solid[nidx + 1];
+                                nb += solid[nidx + 2];
+                                ++nc;
+                            }
+                        }
+                    }
+                    if (nc > 0)
+                    {
+                        next[idx + 0] = static_cast<uint8_t>(nr / nc);
+                        next[idx + 1] = static_cast<uint8_t>(ng / nc);
+                        next[idx + 2] = static_cast<uint8_t>(nb / nc);
+                        next[idx + 3] = 255;
+                        changed = true;
+                    }
+                }
+            }
+            solid.swap(next);
+            if (!changed) break;
+        }
+        uint8_t avgR = cnt ? static_cast<uint8_t>(sumR / cnt) : 48;
+        uint8_t avgG = cnt ? static_cast<uint8_t>(sumG / cnt) : 140;
+        uint8_t avgB = cnt ? static_cast<uint8_t>(sumB / cnt) : 32;
+        for (int i = 0; i < outW * outH; ++i)
+        {
+            if (solid[i * 4 + 3] < 128)
+            {
+                solid[i * 4 + 0] = avgR;
+                solid[i * 4 + 1] = avgG;
+                solid[i * 4 + 2] = avgB;
+                solid[i * 4 + 3] = 255;
+            }
+        }
+        info.foliageSolidTexId = UploadRGBA(solid.data(), outW, outH, false, anisotropic);
+    }
+
     texCache_[hash] = info;
 
     // Soft cap cache size to avoid unbounded VRAM growth
@@ -504,6 +589,8 @@ uint32_t AssetManager::ResolveDSTexture(const melonDS::GPU& gpu,
         {
             GLuint t = texCache_[oldestHash].glTexId;
             if (t) glDeleteTextures(1, &t);
+            GLuint ft = texCache_[oldestHash].foliageSolidTexId;
+            if (ft) glDeleteTextures(1, &ft);
             texCache_.erase(oldestHash);
         }
     }
@@ -805,6 +892,12 @@ bool AssetManager::IsTextureFoliageCutout(uint64_t texHash) const
     return (it != texCache_.end()) ? it->second.isFoliageCutout : false;
 }
 
+uint32_t AssetManager::GetFoliageSolidTexture(uint64_t texHash) const
+{
+    auto it = texCache_.find(texHash);
+    return (it != texCache_.end()) ? it->second.foliageSolidTexId : 0;
+}
+
 void AssetManager::ApplyAnisotropy(bool enabled)
 {
     float aniso = enabled ? 8.0f : 1.0f;
@@ -813,6 +906,11 @@ void AssetManager::ApplyAnisotropy(bool enabled)
         if (info.glTexId)
         {
             glBindTexture(GL_TEXTURE_2D, info.glTexId);
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE, aniso);
+        }
+        if (info.foliageSolidTexId)
+        {
+            glBindTexture(GL_TEXTURE_2D, info.foliageSolidTexId);
             glTexParameterf(GL_TEXTURE_2D, 0x84FE, aniso);
         }
     }

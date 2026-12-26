@@ -264,6 +264,11 @@ void RemasterRenderer3D::Reset(melonDS::GPU& /*gpu*/)
     GeometryCapture::Instance().Reset();
     captureFB_.fill(0);
     lastHad3DGeometry_ = false;
+    lastMainIsWidescreen3D_ = false;
+    subScreenBlank_ = false;
+    hasTopLetterbox_ = false;
+    bothScreensBlank_ = false;
+    subBlankStreak_ = 0;
 }
 
 void RemasterRenderer3D::Stop(const melonDS::GPU& /*gpu*/)
@@ -520,6 +525,84 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         }
     }
 
+    // Extract the dominant world-to-view camera rotation from static opaque terrain geometry so
+    // 3D replacement bushes stand strictly upright on the real ground plane and NEVER spin as the
+    // camera pans across the world!
+    glm::mat4 worldToViewRot(1.0f);
+    if (config_.graphics.useEnhancedRenderer && lightCfg.billboardModels)
+    {
+        struct RotCandidate
+        {
+            glm::mat3 basis;
+            uint32_t count = 0;
+        };
+        std::unordered_map<uint64_t, RotCandidate> rotVotes;
+        rotVotes.reserve(32);
+        for (const auto& poly : frame.polygons)
+        {
+            if (!poly.isPerspective || poly.translucent || poly.isBillboardCandidate || poly.isShadowMask || poly.isShadow)
+                continue;
+            glm::vec3 c0 = glm::vec3(poly.posMatrix[0]);
+            glm::vec3 c1 = glm::vec3(poly.posMatrix[1]);
+            glm::vec3 c2 = glm::vec3(poly.posMatrix[2]);
+            float l0 = glm::length(c0), l1 = glm::length(c1), l2 = glm::length(c2);
+            if (l0 < 1e-4f || l1 < 1e-4f || l2 < 1e-4f) continue;
+            glm::vec3 rx = c0 / l0;
+            glm::vec3 ry = c1 - glm::dot(c1, rx) * rx;
+            float lry = glm::length(ry);
+            if (lry < 1e-4f) continue;
+            ry /= lry;
+            if (ry.y < 0.25f) continue; // World +Y must point generally upward in view space
+            glm::vec3 rz = glm::cross(rx, ry);
+            if (glm::dot(rz, c2 / l2) < 0.5f) continue; // Ensure right-handed non-mirrored basis
+
+            auto q = [](float v) -> uint64_t {
+                return static_cast<uint64_t>(static_cast<int32_t>(std::lround(v * 32.0f)) & 0xFFFF);
+            };
+            uint64_t key = (q(rx.x)) | (q(rx.y) << 16) | (q(ry.y) << 32) | (q(ry.z) << 48);
+            auto& entry = rotVotes[key];
+            if (entry.count == 0)
+                entry.basis = glm::mat3(rx, ry, rz);
+            entry.count++;
+        }
+        uint32_t bestCount = 0;
+        for (const auto& [k, cand] : rotVotes)
+        {
+            if (cand.count > bestCount)
+            {
+                bestCount = cand.count;
+                worldToViewRot = glm::mat4(cand.basis);
+            }
+        }
+    }
+
+    // Compute scale-invariant gameplay focal depth (35th percentile of opaque perspective polygons)
+    // so shadow bounds and skybox exclusion work identically across ALL DS games regardless of
+    // whether a game uses small units (z~5) or large units (e.g. Zelda PH Mercay Island z~28)!
+    float focusZ = 10.0f;
+    {
+        std::vector<float> zSamples;
+        zSamples.reserve(frame.polygons.size());
+        for (const auto& poly : frame.polygons)
+        {
+            if (!poly.isPerspective || poly.translucent || poly.isShadowMask || poly.isShadow)
+                continue;
+            float zc = 0.0f;
+            for (uint32_t i = 0; i < poly.numVerts; ++i)
+                zc += std::fabs(poly.verts[i].viewPos.z);
+            zc /= std::max<uint32_t>(poly.numVerts, 1u);
+            if (std::isfinite(zc) && zc > 0.05f && zc < 500.0f)
+                zSamples.push_back(zc);
+        }
+        if (!zSamples.empty())
+        {
+            size_t nth = zSamples.size() * 35 / 100;
+            std::nth_element(zSamples.begin(), zSamples.begin() + nth, zSamples.end());
+            focusZ = std::clamp(zSamples[nth], 2.0f, 120.0f);
+        }
+    }
+    float skyCutoffZ = std::max(focusZ * 2.2f, 18.0f);
+
     // 2. Build GPU vertex stream, billboard draws, and custom model overrides
     bool globalTexEnable = (frame.dispCnt & (1u << 0)) != 0;
     for (size_t pi = 0; pi < frame.polygons.size(); ++pi)
@@ -550,29 +633,26 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         if (poly.isPerspective)
         {
             float polyMinAbsZ = 1e6f;
-            glm::vec3 pMin(1e6f), pMax(-1e6f);
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
                 const glm::vec3& p = poly.verts[i].viewPos;
                 if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z))
-                {
                     polyMinAbsZ = std::min(polyMinAbsZ, std::fabs(p.z));
-                    pMin = glm::min(pMin, p);
-                    pMax = glm::max(pMax, p);
-                }
             }
-            float polyDiag = glm::length(pMax - pMin);
-            polyIsDistant = (polyMinAbsZ > 26.0f) || (polyMinAbsZ > 16.0f && polyDiag > 18.0f);
+            polyIsDistant = (polyMinAbsZ > skyCutoffZ);
 
+            float boundLimitZ = skyCutoffZ;
+            float boundLimitXY = std::max(focusZ * 1.45f, 18.0f);
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
                 const glm::vec3& p = poly.verts[i].viewPos;
-                if (std::isfinite(p.x) && std::fabs(p.z) < 120.0f)
+                if (std::isfinite(p.x) && std::fabs(p.z) < 250.0f)
                 {
                     fallbackMin = glm::min(fallbackMin, p);
                     fallbackMax = glm::max(fallbackMax, p);
                     hasFallbackBounds = true;
-                    if (!polyIsDistant && !poly.translucent && std::fabs(p.z) < 28.0f)
+                    if (!polyIsDistant && !poly.translucent &&
+                        std::fabs(p.z) < boundLimitZ && std::fabs(p.x) < boundLimitXY && std::fabs(p.y) < boundLimitXY)
                     {
                         sceneMin = glm::min(sceneMin, p);
                         sceneMax = glm::max(sceneMax, p);
@@ -630,31 +710,69 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 glm::vec3 ext = bMax - bMin;
                 float w = std::max(ext.x, 0.1f) * lightCfg.billboardScale;
                 float h = std::max(ext.y, 0.1f) * lightCfg.billboardScale;
-                float depthScale = w;
+                float depthScale = w * 0.90f;
+
+                // Smooth 60 FPS subframe interpolation for 3D bushes so they stay locked to the
+                // interpolated ground with zero 30Hz jitter as Link runs!
+                if (doInterp)
+                {
+                    const auto& prevPoly = prevFrame.polygons[pi];
+                    if (prevPoly.numVerts == 4 &&
+                        prevPoly.texParam == poly.texParam &&
+                        prevPoly.texPalette == poly.texPalette)
+                    {
+                        glm::vec3 pMin = prevPoly.verts[0].viewPos;
+                        glm::vec3 pMax = prevPoly.verts[0].viewPos;
+                        for (uint32_t i = 1; i < 4; ++i)
+                        {
+                            pMin = glm::min(pMin, prevPoly.verts[i].viewPos);
+                            pMax = glm::max(pMax, prevPoly.verts[i].viewPos);
+                        }
+                        glm::vec3 prevCenter = 0.5f * (pMin + pMax);
+                        if (glm::length(center - prevCenter) < 0.45f)
+                            center = glm::mix(prevCenter, center, 0.5f);
+                    }
+                }
 
                 BillboardStyle chosen = rule;
                 if (chosen == BillboardStyle::Auto)
                 {
-                    if (h > w * 1.35f) chosen = BillboardStyle::Tree;
-                    else if (h < w * 0.72f) chosen = BillboardStyle::Grass;
+                    if (h > w * 1.45f) chosen = BillboardStyle::Tree;
+                    else if (h < w * 0.60f) chosen = BillboardStyle::Grass;
                     else chosen = BillboardStyle::Bush;
                 }
 
-                // Deterministic slight Y rotation based on position so nearby bushes look organically varied!
-                float angle = std::fmod(std::fabs(center.x * 13.37f + center.z * 7.19f), 6.2831853f);
-                glm::mat4 mv = glm::translate(glm::mat4(1.0f), center);
-                mv = glm::rotate(mv, angle, glm::vec3(0.0f, 1.0f, 0.0f));
+                // Orient strictly upright in world space via worldToViewRot with ZERO view-space
+                // spin angle (never hash view-space center.x/z, which spun bushes wildly as camera moved!).
+                glm::vec3 worldUp = glm::vec3(worldToViewRot[1]);
+                glm::vec3 plantCenter = center - worldUp * (h * 0.06f);
+                glm::mat4 mv = glm::translate(glm::mat4(1.0f), plantCenter) * worldToViewRot;
                 mv = glm::scale(mv, glm::vec3(w, h, depthScale));
+
+                // Use the dilated solid foliage canopy texture for volumetric 3D bush domes so
+                // transparent sprite border pixels NEVER punch jagged holes into the bush lobes!
+                bool useSolidFoliage = false;
+                GLuint drawTexId = texId;
+                if (chosen == BillboardStyle::Bush && !texReplaced)
+                {
+                    GLuint solidId = assets_.GetFoliageSolidTexture(texHash);
+                    if (solidId != 0)
+                    {
+                        drawTexId = solidId;
+                        useSolidFoliage = true;
+                    }
+                }
 
                 BillboardDraw bd{};
                 bd.modelView = mv;
                 bd.projMatrix = poly.projMatrix;
-                bd.texId = texId;
+                bd.texId = drawTexId;
                 bd.texW = texW;
                 bd.texH = texH;
                 bd.texReplaced = texReplaced;
                 bd.wrapMode = static_cast<int>((poly.texParam >> 16) & 0xFu);
                 bd.fogEnable = (poly.attr & (1u << 15)) != 0;
+                bd.solidFoliage = useSolidFoliage;
                 bd.style = chosen;
                 billboardDraws_.push_back(bd);
                 ++lastBillboardCount_;
@@ -831,7 +949,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     if (hasShadowBounds)
     {
         shadowCenter = 0.5f * (sceneMin + sceneMax);
-        shadowRadius = std::clamp(glm::length(sceneMax - sceneMin) * 0.52f, 3.0f, 24.0f);
+        float maxRad = std::max(focusZ * 1.6f, 32.0f);
+        shadowRadius = std::clamp(glm::length(sceneMax - sceneMin) * 0.55f, 3.0f, maxRad);
         glm::vec3 up = (std::fabs(sunDir.y) > 0.95f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
         glm::mat4 lightView = glm::lookAt(shadowCenter + sunDir * shadowRadius * 1.8f, shadowCenter, up);
         glm::mat4 lightProj = glm::ortho(-shadowRadius, shadowRadius, -shadowRadius, shadowRadius, 0.1f, shadowRadius * 4.2f);
@@ -880,8 +999,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                                       : procMeshes_.GetBushMesh();
             if (!mesh.vao) continue;
             glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(bd.modelView));
-            glUniform1i(locHasTex, bd.texId != 0 ? 1 : 0);
-            if (bd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bd.texId); }
+            glUniform1i(locHasTex, (!bd.solidFoliage && bd.texId != 0) ? 1 : 0);
+            if (!bd.solidFoliage && bd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bd.texId); }
             glBindVertexArray(mesh.vao);
             glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
         }
@@ -1049,6 +1168,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             glUniformMatrix4fv(glGetUniformLocation(prog, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
             glUniform1i(glGetUniformLocation(prog, "uHasTex"), bd.texId != 0 ? 1 : 0);
             glUniform1i(glGetUniformLocation(prog, "uTexReplaced"), bd.texReplaced ? 1 : 0);
+            glUniform1i(glGetUniformLocation(prog, "uAlphaTestEnable"), bd.solidFoliage ? 0 : 1);
             glUniform2f(glGetUniformLocation(prog, "uTexSize"), static_cast<float>(bd.texW), static_cast<float>(bd.texH));
             glUniform1i(glGetUniformLocation(prog, "uWrapMode"), 0);
             glUniform1i(glGetUniformLocation(prog, "uFogEnable"), bd.fogEnable ? 1 : 0);
@@ -1108,6 +1228,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glUniform1i(glGetUniformLocation(shaders_.aoProg, "uAOMode"), effectiveAO);
     glUniform1f(glGetUniformLocation(shaders_.aoProg, "uAODistance"), lightCfg.aoDistance);
     glUniform1f(glGetUniformLocation(shaders_.aoProg, "uAOIntensity"), lightCfg.aoIntensity);
+    glUniform1f(glGetUniformLocation(shaders_.aoProg, "uSkyCutoffZ"), skyCutoffZ);
     glUniform2f(glGetUniformLocation(shaders_.aoProg, "uScreenSize"), static_cast<float>(width3D_), static_cast<float>(height3D_));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -1155,6 +1276,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glUniform1f(glGetUniformLocation(lp, "uShadowBias"), lightCfg.shadowBias);
     glUniform1f(glGetUniformLocation(lp, "uShadowRadius"), shadowRadius);
     glUniform3fv(glGetUniformLocation(lp, "uShadowCenter"), 1, glm::value_ptr(shadowCenter));
+    glUniform1f(glGetUniformLocation(lp, "uSkyCutoffZ"), skyCutoffZ);
 
     glUniform1i(glGetUniformLocation(lp, "uRimLight"), (enhanced && lightCfg.rimLight) ? 1 : 0);
     glUniform1f(glGetUniformLocation(lp, "uRimIntensity"), lightCfg.rimIntensity);
@@ -1282,12 +1404,16 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
         recent3DTopMask_ = (recent3DTopMask_ << 1) | (is3DTop ? 1u : 0u);
 
     // Dual-screen 3D detection (e.g. Zelda PH title screen alternates 3D between Top & Bottom every frame!)
-    // - last6 == 0x3F: 3D consistently on Top
-    // - last6 == 0x00: 3D consistently on Bottom (e.g. Zelda PH gameplay!)
-    // - mixed bits: Dual-Screen 3D alternating at 30Hz per screen!
+    // Count bit transitions across the last 6 frames:
+    // - True alternating dual-screen 3D (010101 / 101010 / 001100) has >= 2 transitions!
+    // - A one-time screen swap (e.g. opening/closing Zelda PH Interactive Map: 000111 / 111000)
+    //   has only 1 transition -> NEVER freeze a screen mid-swap!
     uint32_t last6 = recent3DTopMask_ & 0x3Fu;
-    bool isDual3D = (last6 != 0u && last6 != 0x3Fu && lastHad3DGeometry_);
-    bool autoMainIsTop = (last6 != 0u);
+    uint32_t transBits = (last6 ^ (last6 >> 1)) & 0x1Fu;
+    int transitions = 0;
+    while (transBits) { transitions += static_cast<int>(transBits & 1u); transBits >>= 1; }
+    bool isDual3D = (transitions >= 2 && lastHad3DGeometry_);
+    bool autoMainIsTop = isDual3D ? true : is3DTop;
 
     bool mainIsTop = autoMainIsTop;
     if (config_.display.main3DScreen == 1) mainIsTop = true;
@@ -1295,40 +1421,39 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     if (config_.display.swapScreens) mainIsTop = !mainIsTop;
     lastMainIsTop_ = mainIsTop;
 
+    bool mainHas3D = lastHad3DGeometry_ && (isDual3D || (mainIsTop == is3DTop));
+    lastMainIsWidescreen3D_ = config_.display.widescreen3D && mainHas3D;
+
+    auto screenHasVisibleContent = [&](int scrIdx) -> bool {
+        const melonDS::u32* fb = gpu.Framebuffer[bufIdx][scrIdx].get();
+        constexpr int stride = 256 * 3 + 1;
+        for (int y = 4; y < 192; y += 4)
+        {
+            const melonDS::u32* row = fb + y * stride;
+            uint32_t mb = row[256 * 3];
+            uint32_t dispMode = (mb >> 16) & 0x3u;
+            uint32_t bmode = (mb >> 14) & 0x3u;
+            uint32_t evy = std::min<uint32_t>(mb & 0x1Fu, 16u);
+            if (dispMode == 0 || (bmode == 2 && evy >= 16u))
+                continue;
+            if (bmode == 1 && evy >= 1u)
+                return true;
+            for (int x = 4; x < 256; x += 4)
+            {
+                uint32_t px = row[x];
+                if ((px & 0x3Fu) > 1u || ((px >> 8) & 0x3Fu) > 1u || ((px >> 16) & 0x3Fu) > 1u)
+                    return true;
+            }
+        }
+        return false;
+    };
+
     // Detect completely blank/black secondary screen (e.g. cutscenes where top screen is turned off
     // or solid black) so DisplayCompositor auto-hides the empty PiP card instead of covering "Skip >>"!
     {
         int subScr = mainIsTop ? 1 : 0;
-        bool subHasContent = isDual3D;
-        if (!subHasContent)
-        {
-            const melonDS::u32* fb = gpu.Framebuffer[bufIdx][subScr].get();
-            constexpr int stride = 256 * 3 + 1;
-            for (int y = 4; y < 192 && !subHasContent; y += 4)
-            {
-                const melonDS::u32* row = fb + y * stride;
-                uint32_t mb = row[256 * 3];
-                uint32_t dispMode = (mb >> 16) & 0x3u;
-                uint32_t bmode = (mb >> 14) & 0x3u;
-                uint32_t evy = std::min<uint32_t>(mb & 0x1Fu, 16u);
-                if (dispMode == 0 || (bmode == 2 && evy >= 16u))
-                    continue;
-                if (bmode == 1 && evy >= 1u)
-                {
-                    subHasContent = true;
-                    break;
-                }
-                for (int x = 4; x < 256; x += 4)
-                {
-                    uint32_t px = row[x];
-                    if ((px & 0x3Fu) > 1u || ((px >> 8) & 0x3Fu) > 1u || ((px >> 16) & 0x3Fu) > 1u)
-                    {
-                        subHasContent = true;
-                        break;
-                    }
-                }
-            }
-        }
+        bool subIs3D = lastHad3DGeometry_ && (isDual3D || (subScr == (is3DTop ? 0 : 1)));
+        bool subHasContent = subIs3D || screenHasVisibleContent(subScr);
         if (subHasContent)
         {
             subBlankStreak_ = 0;
@@ -1343,6 +1468,48 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
             if (++subBlankStreak_ >= 3)
                 subScreenBlank_ = true;
         }
+        bothScreensBlank_ = !lastHad3DGeometry_ && !subHasContent && !screenHasVisibleContent(mainIsTop ? 0 : 1);
+    }
+
+    // Detect cinematic solid black top letterbox bar on main 3D screen (e.g. Oshus cutscene / earthquake)
+    // so DisplayCompositor nudges the top-right PiP below the letterbox bar and NEVER hides "Skip >>"!
+    {
+        bool topBar = false;
+        if (mainHas3D)
+        {
+            int mainScr = mainIsTop ? 0 : 1;
+            const melonDS::u32* fb = gpu.Framebuffer[bufIdx][mainScr].get();
+            constexpr int stride = 256 * 3 + 1;
+            bool allTopBlack = true;
+            // Check 4 consecutive lines (y=2..5) so alternating Pause scanlines NEVER falsely match!
+            for (int y = 2; y <= 5 && allTopBlack; ++y)
+            {
+                const melonDS::u32* row = fb + y * stride;
+                uint32_t mb = row[256 * 3];
+                if (((mb >> 16) & 0x3u) != 1u) { allTopBlack = false; break; }
+                for (int x : {2, 32, 64, 96, 128})
+                {
+                    uint32_t v1 = row[x];
+                    uint32_t v3 = row[512 + x];
+                    uint32_t comp = (v3 >> 24) & 0xFu;
+                    uint32_t rgbSum = (v1 & 0x3Fu) + ((v1 >> 8) & 0x3Fu) + ((v1 >> 16) & 0x3Fu);
+                    if (comp <= 4u || rgbSum > 12u)
+                    {
+                        allTopBlack = false;
+                        break;
+                    }
+                }
+            }
+            if (allTopBlack)
+            {
+                // Verify y=40 is active 3D (excludes full-screen black fades & iris transitions!)
+                const melonDS::u32* midRow = fb + 40 * stride;
+                uint32_t cL = (midRow[512 + 64] >> 24) & 0xFu;
+                uint32_t cR = (midRow[512 + 128] >> 24) & 0xFu;
+                topBar = (cL <= 4u || cR <= 4u);
+            }
+        }
+        hasTopLetterbox_ = topBar;
     }
 
     float targetAspect = config_.display.widescreen3D

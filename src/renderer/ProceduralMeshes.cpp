@@ -35,8 +35,8 @@ void AddSubdividedDome(std::vector<MeshVertexGPU>& out,
             float th1 = u1 * 2.0f * kPi;
 
             auto makeV = [&](float phi, float th, float u, float v) -> MeshVertexGPU {
-                // Slight organic foliage bumpiness
-                float wobble = 1.0f + 0.10f * std::sin(th * 5.0f + phi * 3.0f);
+                // Gentle organic leafy contour
+                float wobble = 1.0f + 0.07f * std::sin(th * 5.0f + phi * 3.0f);
                 glm::vec3 dir(
                     std::sin(phi) * std::cos(th),
                     std::cos(phi),
@@ -45,9 +45,9 @@ void AddSubdividedDome(std::vector<MeshVertexGPU>& out,
                 MeshVertexGPU mv{};
                 mv.pos = center + dir * radius * wobble;
                 mv.normal = glm::normalize(dir);
-                // Sample from the center/foliage area of the original billboard texture
+                // Sample across the leafy foliage region of the solid dilated bush texture
                 mv.uv = glm::vec2(0.5f + (u - 0.5f) * uvScale, 0.5f + (v - 0.5f) * uvScale);
-                float aoVert = 0.72f + 0.28f * std::clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
+                float aoVert = 0.82f + 0.22f * std::clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
                 mv.color = glm::vec4(tint.r * aoVert, tint.g * aoVert, tint.b * aoVert, 1.0f);
                 return mv;
             };

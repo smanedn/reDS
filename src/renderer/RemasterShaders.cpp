@@ -669,6 +669,7 @@ uniform sampler2D uViewPosTex;
 uniform int uAOMode;       // 0=Off, 1=SSAO, 2=MXAO
 uniform float uAODistance; // Directly matches "Occlusion distance" slider (default 1.2)
 uniform float uAOIntensity;
+uniform float uSkyCutoffZ;
 uniform vec2 uScreenSize;
 
 float InterleavedGradientNoise(vec2 p)
@@ -747,8 +748,8 @@ void main()
 
     float rawAO = (weightSum > 0.0) ? (occ / weightSum) : 0.0;
     float ao = clamp(1.0 - rawAO * uAOIntensity * ((uAOMode == 2) ? 2.1 : 1.7), 0.12, 1.0);
-    // Smoothly fade AO out on distant skybox / horizon geometry
-    float skyFadeAO = smoothstep(26.0, 44.0, depth);
+    // Smoothly fade AO out on distant skybox / horizon geometry (scale-invariant via uSkyCutoffZ)
+    float skyFadeAO = smoothstep(uSkyCutoffZ * 0.90, uSkyCutoffZ * 1.25, depth);
     oAO = mix(ao, 1.0, skyFadeAO);
 }
 )";
@@ -819,6 +820,7 @@ uniform float uShadowIntensity;
 uniform float uShadowBias;
 uniform float uShadowRadius;   // World-space orthographic shadow frustum half-extent
 uniform vec3 uShadowCenter;    // Center of near/mid gameplay shadow volume in original view space
+uniform float uSkyCutoffZ;     // Scale-invariant skybox depth cutoff
 
 uniform int uRimLight;
 uniform float uRimIntensity;
@@ -910,28 +912,30 @@ void main()
         vec3 N = normalize(texture(uNormalTex, vUV).xyz);
         vec3 V = normalize(-P);
         bool isToon = (matData.a > 0.5);
+        bool isFoliage = (matData.g < 0.95);
 
-        // 1. Ambient Occlusion (SSAO / MXAO — softened on toon-shaded characters so faces stay warm & clean!)
+        // 1. Ambient Occlusion (SSAO / MXAO — softened on toon characters & lush foliage!)
         float rawAO = texture(uAOTex, vUV).r;
-        float ao = isToon ? mix(1.0, rawAO, 0.50) : rawAO;
+        float ao = isToon ? mix(1.0, rawAO, 0.50) : (isFoliage ? mix(1.0, rawAO, 0.60) : rawAO);
         col *= ao;
 
         // 2. Real-time Sun Shadows + Gentle Half-Lambert Directional Fill
-        //    Smooth 3D radial falloff around uShadowCenter excludes skyboxes & distant clouds completely!
+        //    Scale-invariant distance falloff excludes distant skyboxes & clouds while keeping crisp shadows across all terrain!
         if (uSunShadows != 0)
         {
             vec3 origVP = (uInvCameraDelta * vec4(P, 1.0)).xyz;
-            float distFromCenter = length(origVP - uShadowCenter);
-            float skyFade = 1.0 - smoothstep(uShadowRadius * 0.72, uShadowRadius * 0.98, distFromCenter);
+            float skyFade = 1.0 - smoothstep(uSkyCutoffZ * 0.85, uSkyCutoffZ * 1.15, abs(origVP.z));
             float shadowFactor = mix(1.0, SampleSunShadow(origVP, N), skyFade);
 
             float wrapNdotL = dot(N, uSunDir) * 0.5 + 0.5;
-            float dirFill = isToon ? (0.90 + 0.10 * wrapNdotL) : (0.80 + 0.20 * wrapNdotL);
-            float effShadowInt = isToon ? (uShadowIntensity * 0.28) : uShadowIntensity;
+            float dirFill = isToon ? (0.90 + 0.10 * wrapNdotL)
+                          : (isFoliage ? (0.86 + 0.14 * wrapNdotL) : (0.80 + 0.20 * wrapNdotL));
+            float effShadowInt = isToon ? (uShadowIntensity * 0.28)
+                               : (isFoliage ? (uShadowIntensity * 0.38) : uShadowIntensity);
             float sunMul = mix(1.0 - effShadowInt, 1.06, shadowFactor * dirFill);
             sunMul = mix(1.0, sunMul, skyFade);
             vec3 shadowTint = mix(vec3(0.90, 0.94, 1.04), vec3(1.03, 1.01, 0.98), shadowFactor);
-            shadowTint = mix(vec3(1.0), shadowTint, skyFade * (isToon ? 0.45 : 1.0));
+            shadowTint = mix(vec3(1.0), shadowTint, skyFade * (isToon ? 0.45 : (isFoliage ? 0.60 : 1.0)));
             col *= sunMul * shadowTint;
         }
 
@@ -1012,12 +1016,31 @@ vec3 ApplyMasterBright(vec3 col, ivec4 mbright, int dispmode)
     return col;
 }
 
+bool IsFullWidthDarkScanline(int y, int yMin, int yMax, out ivec4 outColor)
+{
+    outColor = ivec4(0);
+    if (y < yMin || y > yMax) return false;
+    ivec4 l1 = ivec4(texelFetch(uScreenTex, ivec2(2, y), 0));
+    ivec4 l3 = ivec4(texelFetch(uScreenTex, ivec2(2 + 512, y), 0));
+    ivec4 r1 = ivec4(texelFetch(uScreenTex, ivec2(253, y), 0));
+    ivec4 r3 = ivec4(texelFetch(uScreenTex, ivec2(253 + 512, y), 0));
+    if ((l3.a & 0xF) > 4 && (r3.a & 0xF) > 4 &&
+        l1.rgb == r1.rgb && (l1.r + l1.g + l1.b) <= 24)
+    {
+        outColor = l1;
+        return true;
+    }
+    return false;
+}
+
 void main()
 {
     // Top screen lives at y = [0..191], bottom screen lives at y = [192..383]
     // OpenGL vUV.y=0 is bottom of quad, DS y=0 is top of screen!
     float dsY = (1.0 - vUV.y) * 192.0;
     int yOffset = (uScreenSelect == 0) ? 0 : 192;
+    int yMin = yOffset;
+    int yMax = yOffset + 191;
     int sampleY = clamp(int(dsY), 0, 191) + yOffset;
 
     ivec4 mbright = ivec4(texelFetch(uScreenTex, ivec2(256 * 3, sampleY), 0));
@@ -1055,9 +1078,26 @@ void main()
     // Outside centered 4:3 HUD zone on widescreen 3D screen: show pure extended widescreen 3D!
     if (!in2DBounds)
     {
-        // Inspect both outer 2D edges (x=2 and x=253) on this scanline so full-width 2D effects
-        // (cinematic letterbox bars, pause/save menu alternating black scanlines, screen fades & blends)
-        // extend cleanly edge-to-edge across the 16:9 wings instead of cutting off at the 4:3 border!
+        // 1. Full-width opaque dark 2D bar (letterbox / iris wipe -> adjacent line matches)
+        //    OR alternating scanline dimmer (Pause / Save menu -> line +/-2 matches).
+        //    Requiring vertical pattern confirmation prevents 1px dark borders of 4:3 UI bars
+        //    (e.g. bottom Menu bar or Map frame) from shooting stray black lines across 16:9 wings!
+        ivec4 curDark;
+        if (IsFullWidthDarkScanline(sampleY, yMin, yMax, curDark))
+        {
+            ivec4 tmp;
+            bool solidBar = IsFullWidthDarkScanline(sampleY - 1, yMin, yMax, tmp) ||
+                            IsFullWidthDarkScanline(sampleY + 1, yMin, yMax, tmp);
+            bool altScanline = (IsFullWidthDarkScanline(sampleY - 2, yMin, yMax, tmp) && tmp.rgb == curDark.rgb) ||
+                               (IsFullWidthDarkScanline(sampleY + 2, yMin, yMax, tmp) && tmp.rgb == curDark.rgb);
+            if (solidBar || altScanline)
+            {
+                oColor = vec4(ApplyMasterBright(DecodeDS6Bit(curDark), mbright, dispmode), 1.0);
+                return;
+            }
+        }
+
+        // 2. Full-width 2D alpha blend or fade-to-white/black effect over 3D (compmode 1, 2, 3)
         ivec4 l1 = ivec4(texelFetch(uScreenTex, ivec2(2, sampleY), 0));
         ivec4 l3 = ivec4(texelFetch(uScreenTex, ivec2(2 + 512, sampleY), 0));
         ivec4 r1 = ivec4(texelFetch(uScreenTex, ivec2(253, sampleY), 0));
@@ -1065,14 +1105,6 @@ void main()
         int lComp = l3.a & 0xF;
         int rComp = r3.a & 0xF;
 
-        // 1. Full-width opaque black/dark 2D bar or scanline dimmer (letterbox / pause & save scanlines)
-        if (lComp > 4 && rComp > 4 && l1.rgb == r1.rgb && (l1.r + l1.g + l1.b) <= 24)
-        {
-            oColor = vec4(ApplyMasterBright(DecodeDS6Bit(l1), mbright, dispmode), 1.0);
-            return;
-        }
-
-        // 2. Full-width 2D alpha blend or fade-to-white/black effect over 3D (compmode 1, 2, 3)
         vec3 finalRgb = col3D.rgb;
         if (lComp == rComp && lComp >= 1 && lComp <= 3 && l3.gb == r3.gb)
         {

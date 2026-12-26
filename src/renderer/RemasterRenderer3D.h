@@ -47,7 +47,10 @@ public:
     int GetInternalHeight() const { return height3D_; }
     bool Has3DGeometry() const { return lastHad3DGeometry_; }
     bool LastMainIsTop() const { return lastMainIsTop_; }
+    bool IsMainScreenWidescreen3D() const { return lastMainIsWidescreen3D_; }
     bool IsSubScreenBlank() const { return subScreenBlank_; }
+    bool HasTopLetterbox() const { return hasTopLetterbox_; }
+    bool AreBothScreensBlank() const { return bothScreensBlank_; }
 
     // Free Camera control (used by Photo Mode & Clips Replay Studio)
     FreeCameraState& FreeCamera() { return freeCam_; }
@@ -104,6 +107,7 @@ private:
         bool texReplaced = false;
         int wrapMode = 0;
         bool fogEnable = false;
+        bool solidFoliage = false;
         BillboardStyle style = BillboardStyle::Bush;
     };
 
@@ -187,7 +191,10 @@ private:
 
     bool lastHad3DGeometry_ = false;
     bool lastMainIsTop_ = true;
+    bool lastMainIsWidescreen3D_ = false;
     bool subScreenBlank_ = false;
+    bool hasTopLetterbox_ = false;
+    bool bothScreensBlank_ = false;
     int subBlankStreak_ = 0;
     uint32_t recent3DTopMask_ = 0xFFFFFFFFu;
     uint32_t lastPolyCount_ = 0;

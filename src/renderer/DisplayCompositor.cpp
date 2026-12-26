@@ -179,7 +179,7 @@ void DisplayCompositor::RenderViewport(const RemasterRenderer3D& renderer,
         : (4.0f / 3.0f);
     mainAspect = std::clamp(mainAspect, 1.0f, 3.0f);
 
-    bool mainIsWidescreen3D = disp.widescreen3D && renderer.Has3DGeometry() &&
+    bool mainIsWidescreen3D = renderer.IsMainScreenWidescreen3D() &&
                               (disp.layout == ScreenLayoutMode::WidescreenSingleWithPiP ||
                                disp.layout == ScreenLayoutMode::DualSideBySide ||
                                disp.layout == ScreenLayoutMode::HybridLargeMain);
@@ -212,8 +212,48 @@ void DisplayCompositor::RenderViewport(const RemasterRenderer3D& renderer,
             mainRect_ = mainIsTop ? topR : botR;
             subRect_ = mainIsTop ? botR : topR;
             bottomIsMain_ = !mainIsTop;
-            DrawCard(renderer.GetTopScreenTexture(), topR, windowH, fullUV, 10.0f, 1.0f, 1.5f, glm::vec4(1, 1, 1, 0.25f));
-            DrawCard(renderer.GetBottomScreenTexture(), botR, windowH, fullUV, 10.0f, 1.0f, 1.5f, glm::vec4(1, 1, 1, 0.35f));
+            bool blankBoth = renderer.AreBothScreensBlank();
+            float bTop = blankBoth ? 0.0f : 1.5f;
+            float bBot = blankBoth ? 0.0f : 1.5f;
+            DrawCard(renderer.GetTopScreenTexture(), topR, windowH, fullUV, blankBoth ? 0.0f : 10.0f, 1.0f, bTop, glm::vec4(1, 1, 1, 0.25f));
+            DrawCard(renderer.GetBottomScreenTexture(), botR, windowH, fullUV, blankBoth ? 0.0f : 10.0f, 1.0f, bBot, glm::vec4(1, 1, 1, 0.35f));
+            break;
+        }
+
+        // Smart Interactive 2D Main + 3D Sub Mode (e.g. Zelda PH Map Drawing Mode where Bottom=2D Map, Top=3D Link!):
+        // Keep the interactive 2D touchscreen huge, unstretched 4:3 (1:1 exact stylus drawing!) and dock the
+        // 3D subscreen cleanly beside it with ZERO overlap!
+        if (!mainIsWidescreen3D && disp.widescreen3D)
+        {
+            bool showSub = disp.showPiP && !renderer.IsSubScreenBlank() &&
+                           !(renderer.FreeCamera().enabled && renderer.FreeCamera().hideHUD);
+            if (showSub)
+            {
+                float gap = 14.0f;
+                float idealMainW = std::min(areaH * (4.0f / 3.0f), areaW * 0.74f);
+                float sideW = std::clamp(areaW - idealMainW - gap, areaW * 0.20f, areaW * 0.34f);
+                float mainW = std::max(1.0f, areaW - sideW - gap);
+                mainRect_ = FitAspect(areaX, areaY, mainW, areaH, 4.0f / 3.0f);
+                ScreenRect sideR = FitAspect(areaX + mainW + gap, areaY, sideW, areaH, 4.0f / 3.0f);
+                // Center the [Main + gap + Side] composition cleanly inside the viewport
+                float totalW = mainRect_.w + gap + sideR.w;
+                float startX = areaX + (areaW - totalW) * 0.5f;
+                mainRect_.x = startX;
+                sideR.x = startX + mainRect_.w + gap;
+                sideR.y = mainRect_.y + 12.0f;
+                subRect_ = sideR;
+                pipRect_ = sideR;
+                pipVisible_ = true;
+
+                DrawCard(mainTex, mainRect_, windowH, fullUV, 6.0f, 1.0f, 1.5f, glm::vec4(1, 1, 1, 0.25f));
+                DrawCard(subTex, sideR, windowH, fullUV, disp.pipCornerRadius,
+                         disp.pipOpacity, 2.0f, glm::vec4(0.95f, 0.96f, 0.99f, 0.85f));
+            }
+            else
+            {
+                mainRect_ = FitAspect(areaX, areaY, areaW, areaH, 4.0f / 3.0f);
+                DrawCard(mainTex, mainRect_, windowH, fullUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
+            }
             break;
         }
 
@@ -229,8 +269,13 @@ void DisplayCompositor::RenderViewport(const RemasterRenderer3D& renderer,
 
             float pw = mainRect_.w * std::clamp(disp.pipWidth, 0.10f, 0.50f);
             float ph = pw / pipAspect;
+            float effectivePipY = disp.pipY;
+            // During in-game cutscenes with a top black letterbox bar, nudge top-corner PiP below the bar
+            // so "Skip >>" is NEVER obscured by the minimap!
+            if (renderer.HasTopLetterbox() && effectivePipY < 0.145f)
+                effectivePipY = 0.145f;
             float px = mainRect_.x + disp.pipX * (mainRect_.w - pw);
-            float py = mainRect_.y + disp.pipY * (mainRect_.h - ph);
+            float py = mainRect_.y + effectivePipY * (mainRect_.h - ph);
 
             pipRect_ = {px, py, pw, ph};
             subRect_ = pipRect_;

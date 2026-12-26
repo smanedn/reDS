@@ -30,6 +30,7 @@ struct DecodedTextureInfo
 {
     uint64_t hash = 0;
     uint32_t glTexId = 0;
+    uint32_t foliageSolidTexId = 0; // Dilated opaque foliage texture for volumetric 3D bush domes (zero cutout holes!)
     uint32_t texParam = 0;
     uint32_t texPalette = 0;
     int width = 0;
@@ -98,6 +99,7 @@ public:
     BillboardStyle GetBillboardRule(uint64_t texHash) const;
     const std::unordered_map<uint64_t, BillboardStyle>& GetBillboardRules() const { return billboardRules_; }
     bool IsTextureFoliageCutout(uint64_t texHash) const;
+    uint32_t GetFoliageSolidTexture(uint64_t texHash) const;
     void ApplyAnisotropy(bool enabled);
 
     const CustomMeshGPU* GetModelOverride(uint64_t meshHash) const;

@@ -9,7 +9,7 @@
     "layout": 0,
     "widescreen3D": true,
     "expandBoxTest": true,
-    "main3DScreen": 0,
+    "main3DScreen": 2,
     "swapScreens": false,
     "showPiP": true,
     "pipX": 0.96,

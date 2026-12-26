@@ -234,7 +234,7 @@ void GeometryCapture::OnPolygonSubmitted(int numVerts,
         !poly.translucent && !poly.isShadowMask && !poly.isShadow && !poly.wireframe)
     {
         float absNz = std::fabs(faceN.z);
-        if (absNz > 0.92f)
+        if (absNz > 0.86f)
         {
             glm::vec3 minP = poly.verts[0].viewPos;
             glm::vec3 maxP = poly.verts[0].viewPos;
@@ -249,7 +249,7 @@ void GeometryCapture::OnPolygonSubmitted(int numVerts,
             float h = ext.y;
             float depthSpan = ext.z;
             if (std::fabs(center.z) > 0.8f &&
-                w > 0.12f && h > 0.12f && w < 6.0f && h < 6.0f && depthSpan < 0.22f)
+                w > 0.12f && h > 0.12f && w < 6.0f && h < 6.0f && depthSpan < 0.35f)
             {
                 float ratio = w / std::max(h, 0.001f);
                 if (ratio > 0.40f && ratio < 2.5f)
