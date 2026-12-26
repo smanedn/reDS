@@ -113,6 +113,13 @@ public:
     const std::string& CurrentRomPath() const { return currentRomPath_; }
     const std::string& CurrentGameTitle() const { return currentGameTitle_; }
     const std::string& CurrentGameCode() const { return currentGameCode_; }
+    const std::string& CurrentMakerCode() const { return currentMakerCode_; }
+    uint8_t CurrentRomRevision() const { return currentRomRevision_; }
+    uint8_t CurrentUnitCode() const { return currentUnitCode_; }
+    uint64_t CurrentRomSize() const { return currentRomSize_; }
+
+    // Battery save import (.sav / DeSmuME .dsv)
+    bool ImportBatterySave(const std::string& savPath);
 
     // Renderer access
     RemasterRenderer3D* GetRenderer() const { return rendererPtr_; }
@@ -159,14 +166,19 @@ private:
     std::string currentRomPath_;
     std::string currentGameTitle_;
     std::string currentGameCode_;
+    std::string currentMakerCode_;
+    uint8_t currentRomRevision_ = 0;
+    uint8_t currentUnitCode_ = 0;
+    uint64_t currentRomSize_ = 0;
 
     bool paused_ = false;
     bool fastForward_ = false;
     int stepFrames_ = 0;
     InputState currentInput_{};
 
-    // Audio ring buffer (interleaved stereo s16 at 48kHz)
+    // Audio ring buffer (interleaved stereo s16) with DRC & cold-start priming
     SDL_AudioDeviceID audioDevice_ = 0;
+    double obtainedSampleRate_ = 48000.0;
     std::atomic<bool> sessionMuted_{false};
     std::atomic<bool> audioPaused_{false};
     std::mutex audioMutex_;
@@ -174,6 +186,12 @@ private:
     size_t audioReadPos_ = 0;
     size_t audioWritePos_ = 0;
     size_t audioCount_ = 0;
+    double audioFracPos_ = 0.0;
+    double audioResampRate_ = 1.0;
+    bool audioPrimed_ = false;
+    int audioFadeInSamples_ = 0;
+    float audioLastL_ = 0.0f;
+    float audioLastR_ = 0.0f;
 
     // States & cheats
     std::array<SavedStateEntry, 7> quickSlots_{};

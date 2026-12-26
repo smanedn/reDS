@@ -145,17 +145,9 @@ uint32_t AssetManager::UploadRGBA(const uint8_t* rgba, int w, int h, bool linear
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-    if (linear)
-    {
-        glGenerateMipmap(GL_TEXTURE_2D);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-    }
-    else
-    {
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    }
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, linear ? GL_LINEAR : GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     if (anisotropic)
@@ -485,6 +477,47 @@ uint32_t AssetManager::ResolveDSTexture(const melonDS::GPU& gpu,
                                 semiFrac < 0.05f &&
                                 transFrac >= 0.14f && transFrac <= 0.85f &&
                                 foliageFrac >= 0.38f);
+    }
+
+    // Classify base-game baked planar drop-shadow blobs (supports BOTH full-circle ct=4 AND
+    // quarter-circle mirrored symmetry ct=1 used by Zelda PH / Mario 64 DS!).
+    if (outW > 0 && outH > 0)
+    {
+        int cornersTrans = 0;
+        if (rgba[3] < 16) ++cornersTrans;
+        if (rgba[(outW - 1) * 4 + 3] < 16) ++cornersTrans;
+        if (rgba[((outH - 1) * outW) * 4 + 3] < 16) ++cornersTrans;
+        if (rgba[((outH - 1) * outW + (outW - 1)) * 4 + 3] < 16) ++cornersTrans;
+
+        if (cornersTrans >= 1 || fmt == 1 || fmt == 6)
+        {
+            int totalPx = outW * outH;
+            int visPx = 0;
+            int semiPx = 0;
+            bool allDarkGray = true;
+            for (int i = 0; i < totalPx; ++i)
+            {
+                uint8_t r = rgba[i * 4 + 0];
+                uint8_t g = rgba[i * 4 + 1];
+                uint8_t b = rgba[i * 4 + 2];
+                uint8_t a = rgba[i * 4 + 3];
+                if (a >= 16)
+                {
+                    ++visPx;
+                    if (a < 240) ++semiPx;
+                    uint8_t mx = std::max({r, g, b});
+                    uint8_t mn = std::min({r, g, b});
+                    if (mx > 72 || (mx - mn) > 18)
+                    {
+                        allDarkGray = false;
+                        break;
+                    }
+                }
+            }
+            float visFrac = static_cast<float>(visPx) / static_cast<float>(totalPx);
+            bool hasAlphaOrSmall = (semiPx > 0) || (fmt == 1 || fmt == 6) || (outW <= 64 && outH <= 64);
+            info.isBlobShadowTex = allDarkGray && hasAlphaOrSmall && (visFrac >= 0.08f && visFrac <= 0.95f);
+        }
     }
 
     info.glTexId = UploadRGBA(rgba.data(), outW, outH, false, anisotropic);
@@ -839,6 +872,8 @@ bool AssetManager::LoadCustomMeshFile(const std::string& path, CustomMeshGPU& ou
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(MeshVertexGPU), (void*)offsetof(MeshVertexGPU, uv));
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MeshVertexGPU), (void*)offsetof(MeshVertexGPU, color));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(MeshVertexGPU), (void*)offsetof(MeshVertexGPU, vertexAO));
 
     glBindVertexArray(0);
     outMesh.vertexCount = static_cast<uint32_t>(verts.size());
@@ -892,10 +927,21 @@ bool AssetManager::IsTextureFoliageCutout(uint64_t texHash) const
     return (it != texCache_.end()) ? it->second.isFoliageCutout : false;
 }
 
+bool AssetManager::IsTextureBlobShadow(uint64_t texHash) const
+{
+    auto it = texCache_.find(texHash);
+    return (it != texCache_.end()) ? it->second.isBlobShadowTex : false;
+}
+
 uint32_t AssetManager::GetFoliageSolidTexture(uint64_t texHash) const
 {
     auto it = texCache_.find(texHash);
     return (it != texCache_.end()) ? it->second.foliageSolidTexId : 0;
+}
+
+size_t AssetManager::GetActiveOverrideCount() const
+{
+    return texOverridePaths_.size() + meshOverrides_.size() + billboardRules_.size();
 }
 
 void AssetManager::ApplyAnisotropy(bool enabled)

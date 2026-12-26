@@ -1626,10 +1626,16 @@ void GPU3D::BoxTest(const u32* params) noexcept
         s32 z = cube[i].Position[2];
 
         s32 cx = ((s64)x*ClipMatrix[0] + (s64)y*ClipMatrix[4] + (s64)z*ClipMatrix[8] + (s64)0x1000*ClipMatrix[12]) >> 12;
+        s32 cy = ((s64)x*ClipMatrix[1] + (s64)y*ClipMatrix[5] + (s64)z*ClipMatrix[9] + (s64)0x1000*ClipMatrix[13]) >> 12;
         if (boxScaleX > 1.001f)
-            cx = (s32)((float)cx / boxScaleX);
+        {
+            // Expand horizontal & vertical BoxTest margins so multi-part models near 16:9 edges are NEVER cut/culled!
+            float effScaleX = boxScaleX * 1.28f;
+            cx = (s32)((float)cx / effScaleX);
+            cy = (s32)((float)cy / 1.12f);
+        }
         cube[i].Position[0] = cx;
-        cube[i].Position[1] = ((s64)x*ClipMatrix[1] + (s64)y*ClipMatrix[5] + (s64)z*ClipMatrix[9] + (s64)0x1000*ClipMatrix[13]) >> 12;
+        cube[i].Position[1] = cy;
         cube[i].Position[2] = ((s64)x*ClipMatrix[2] + (s64)y*ClipMatrix[6] + (s64)z*ClipMatrix[10] + (s64)0x1000*ClipMatrix[14]) >> 12;
         cube[i].Position[3] = ((s64)x*ClipMatrix[3] + (s64)y*ClipMatrix[7] + (s64)z*ClipMatrix[11] + (s64)0x1000*ClipMatrix[15]) >> 12;
     }

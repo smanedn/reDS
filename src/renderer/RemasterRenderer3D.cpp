@@ -43,13 +43,38 @@ inline QuantizedPosKey MakeWeldKey(const glm::vec3& p)
 {
     // Weld strictly by 3D view-space position (NOT meshGroupHash/texture!) so adjacent character
     // parts with different textures (face/hair/eyes/left+right halves) ALWAYS share identical
-    // watertight Phong normals with ZERO cracks!
-    constexpr float scale = 256.0f;
+    // watertight Phong normals with ZERO cracks! Scale 128 bridges DS fixed-point bone seams.
+    constexpr float scale = 128.0f;
     return {
         static_cast<int32_t>(std::lround(p.x * scale)),
         static_cast<int32_t>(std::lround(p.y * scale)),
         static_cast<int32_t>(std::lround(p.z * scale))
     };
+}
+
+struct UndirectedEdgeKey
+{
+    QuantizedPosKey a, b;
+    bool operator==(const UndirectedEdgeKey& o) const { return a == o.a && b == o.b; }
+};
+
+struct UndirectedEdgeHash
+{
+    size_t operator()(const UndirectedEdgeKey& e) const noexcept
+    {
+        QuantizedPosHash h;
+        return h(e.a) ^ (h(e.b) * 0x9e3779b97f4a7c15ULL + 0x9e3779b9ULL);
+    }
+};
+
+inline UndirectedEdgeKey MakeEdgeKey(const QuantizedPosKey& p0, const QuantizedPosKey& p1)
+{
+    auto lt = [](const QuantizedPosKey& u, const QuantizedPosKey& v) {
+        if (u.x != v.x) return u.x < v.x;
+        if (u.y != v.y) return u.y < v.y;
+        return u.z < v.z;
+    };
+    return lt(p0, p1) ? UndirectedEdgeKey{p0, p1} : UndirectedEdgeKey{p1, p0};
 }
 
 void SaveGLStateAndResetFor3D()
@@ -106,6 +131,8 @@ bool RemasterRenderer3D::InitializeGL()
     glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(MeshVertexGPU), (void*)offsetof(MeshVertexGPU, uv));
     glEnableVertexAttribArray(3);
     glVertexAttribPointer(3, 4, GL_FLOAT, GL_FALSE, sizeof(MeshVertexGPU), (void*)offsetof(MeshVertexGPU, color));
+    glEnableVertexAttribArray(4);
+    glVertexAttribPointer(4, 1, GL_FLOAT, GL_FALSE, sizeof(MeshVertexGPU), (void*)offsetof(MeshVertexGPU, vertexAO));
     glBindVertexArray(0);
 
     // Shadow Map FBO (2048x2048 with hardware 2x2 bilinear PCF comparison!)
@@ -272,6 +299,10 @@ void RemasterRenderer3D::Reset(melonDS::GPU& /*gpu*/)
     bothScreensBlank_ = false;
     subBlankStreak_ = 0;
     smoothedShadowRadius_ = 0.0f;
+    objectTracker_.Reset();
+    hasSmoothedWorldRot_ = false;
+    smoothedFocusZ_ = 10.0f;
+    lastTrackedFrameIndex_ = 0;
     lastNative3DRateHz_ = 60;
     lastInterpActive_ = false;
     lastInterpMatchPct_ = 0;
@@ -463,20 +494,29 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     lastPolyCount_ = static_cast<uint32_t>(frame.polygons.size());
     lastBillboardCount_ = 0;
 
-    // 1. Watertight Crease-Aware Vertex Welding for Smoothed Models:
-    // Every triangle sharing a smooth vertex MUST receive the EXACT same unified normal (otherwise
-    // Phong tessellation cracks along shared edges!). Any vertex where faces meet at a sharp crease
-    // (> ~63 deg, min pairwise dot < 0.45, e.g. 90-deg picture frames, walls, stairs, boxes) OR open
-    // boundary (count < 2) is marked PINNED (normal scaled to 0.25 -> zero displacement, 100% straight!).
+    // 1. Boundary-Aware Crease-Aware Vertex Welding + Temporally Stable Per-Vertex AO!
     struct NormalBucket
     {
         std::array<glm::vec3, 8> normals{};
         uint8_t count = 0;
+        glm::vec3 pos{0.0f};
         glm::vec3 unifiedNormal{0.0f, 1.0f, 0.0f};
+        float concavitySum = 0.0f;
+        uint32_t concavityCount = 0;
+        float vertexAO = 1.0f;
         bool isSmooth = false;
-        void Add(const glm::vec3& n)
+        bool isBoundary = false;
+        void Add(const glm::vec3& p, const glm::vec3& n, const glm::vec3& triCentroid)
         {
+            if (count == 0) pos = p;
             if (count < 8) normals[count++] = n;
+            glm::vec3 d = triCentroid - p;
+            float len = glm::length(d);
+            if (len > 1e-4f)
+            {
+                concavitySum += glm::dot(d / len, n);
+                ++concavityCount;
+            }
         }
         void Finalize()
         {
@@ -496,23 +536,47 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             }
             float len = glm::length(sum);
             unifiedNormal = (len > 1e-5f) ? (sum / len) : normals[0];
-            // Smooth ONLY if all faces meeting at this vertex curve gently (no 90-deg corners/double-sided folds!)
-            isSmooth = (minDot >= 0.45f) && (minDot < 0.999f);
+            // Smooth ONLY closed interior vertices with gentle curvature (pin open boundary edges & sharp creases!)
+            isSmooth = !isBoundary && (minDot >= 0.45f) && (minDot < 0.999f);
         }
     };
     const auto& lightCfg = config_.graphics.lighting;
     std::unordered_map<QuantizedPosKey, NormalBucket, QuantizedPosHash> smoothNormalMap;
-    if (config_.graphics.useEnhancedRenderer && lightCfg.smoothedModels)
+    bool computeWeld = config_.graphics.useEnhancedRenderer && (lightCfg.smoothedModels || lightCfg.vertexAO);
+    if (computeWeld)
     {
         smoothNormalMap.reserve(frame.polygons.size() * 3);
+        std::unordered_map<UndirectedEdgeKey, uint32_t, UndirectedEdgeHash> edgeCounts;
+        edgeCounts.reserve(frame.polygons.size() * 4);
+
         for (const auto& poly : frame.polygons)
         {
             if (!poly.isPerspective || poly.translucent || poly.isShadowMask || poly.isShadow || poly.isBillboardCandidate)
                 continue;
+            glm::vec3 centroid(0.0f);
+            for (uint32_t i = 0; i < poly.numVerts; ++i)
+                centroid += poly.verts[i].viewPos;
+            centroid /= std::max<uint32_t>(poly.numVerts, 1u);
+
+            QuantizedPosKey keys[4]{};
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
-                auto key = MakeWeldKey(poly.verts[i].viewPos);
-                smoothNormalMap[key].Add(poly.faceNormal);
+                keys[i] = MakeWeldKey(poly.verts[i].viewPos);
+                smoothNormalMap[keys[i]].Add(poly.verts[i].viewPos, poly.faceNormal, centroid);
+            }
+            for (uint32_t i = 0; i < poly.numVerts; ++i)
+            {
+                uint32_t j = (i + 1) % poly.numVerts;
+                edgeCounts[MakeEdgeKey(keys[i], keys[j])]++;
+            }
+        }
+        // Mark open-boundary vertices (incident to any edge with count == 1) so thin seams never tear!
+        for (const auto& [ek, cnt] : edgeCounts)
+        {
+            if (cnt == 1)
+            {
+                if (auto ia = smoothNormalMap.find(ek.a); ia != smoothNormalMap.end()) ia->second.isBoundary = true;
+                if (auto ib = smoothNormalMap.find(ek.b); ib != smoothNormalMap.end()) ib->second.isBoundary = true;
             }
         }
         for (auto& [k, bucket] : smoothNormalMap)
@@ -594,12 +658,38 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 worldToViewRot = glm::mat4(cand.basis);
             }
         }
+        // Temporal stability: gently smooth worldToViewRot on small camera jitter, snap on real camera cuts!
+        if (bestCount > 0)
+        {
+            if (hasSmoothedWorldRot_)
+            {
+                glm::vec3 cx = glm::vec3(worldToViewRot[0]);
+                glm::vec3 cy = glm::vec3(worldToViewRot[1]);
+                glm::vec3 px = glm::vec3(smoothedWorldToViewRot_[0]);
+                glm::vec3 py = glm::vec3(smoothedWorldToViewRot_[1]);
+                if (glm::dot(cx, px) > 0.997f && glm::dot(cy, py) > 0.997f)
+                {
+                    glm::vec3 sx = glm::normalize(glm::mix(px, cx, 0.25f));
+                    glm::vec3 sy = glm::normalize(glm::mix(py, cy, 0.25f) - glm::dot(glm::mix(py, cy, 0.25f), sx) * sx);
+                    glm::vec3 sz = glm::cross(sx, sy);
+                    smoothedWorldToViewRot_ = glm::mat4(glm::mat3(sx, sy, sz));
+                }
+                else
+                {
+                    smoothedWorldToViewRot_ = worldToViewRot;
+                }
+            }
+            else
+            {
+                smoothedWorldToViewRot_ = worldToViewRot;
+                hasSmoothedWorldRot_ = true;
+            }
+            worldToViewRot = smoothedWorldToViewRot_;
+        }
     }
 
-    // Compute scale-invariant gameplay focal depth (35th percentile of opaque perspective polygons)
-    // so shadow bounds and skybox exclusion work identically across ALL DS games regardless of
-    // whether a game uses small units (z~5) or large units (e.g. Zelda PH Mercay Island z~28)!
-    float focusZ = 10.0f;
+    // Compute scale-invariant gameplay focal depth with temporal smoothing (snap on scene cuts!)
+    float rawFocusZ = 10.0f;
     {
         std::vector<float> zSamples;
         zSamples.reserve(frame.polygons.size());
@@ -618,10 +708,86 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         {
             size_t nth = zSamples.size() * 35 / 100;
             std::nth_element(zSamples.begin(), zSamples.begin() + nth, zSamples.end());
-            focusZ = std::clamp(zSamples[nth], 2.0f, 120.0f);
+            rawFocusZ = std::clamp(zSamples[nth], 2.0f, 120.0f);
         }
     }
+    if (std::fabs(rawFocusZ - smoothedFocusZ_) > smoothedFocusZ_ * 0.45f)
+        smoothedFocusZ_ = rawFocusZ;
+    else
+        smoothedFocusZ_ = smoothedFocusZ_ * 0.88f + rawFocusZ * 0.12f;
+    float focusZ = smoothedFocusZ_;
     float skyCutoffZ = std::max(focusZ * 2.2f, 18.0f);
+
+    // Update Object Tracking Engine once per flushed 3D frame
+    if (config_.graphics.objectTracking && frame.frameIndex != lastTrackedFrameIndex_)
+    {
+        objectTracker_.TrackFrame(frame, focusZ);
+        lastTrackedFrameIndex_ = frame.frameIndex;
+    }
+
+    // Finalize temporally stable Per-Vertex AO using concavity + 3x3x3 neighborhood spatial grid
+    if (config_.graphics.useEnhancedRenderer && lightCfg.vertexAO && !smoothNormalMap.empty())
+    {
+        const float cellSize = std::clamp(focusZ * 0.055f, 0.25f, 1.5f);
+        const float radius = cellSize * 1.6f;
+        const float invCell = 1.0f / cellSize;
+        auto makeCellKey = [invCell](const glm::vec3& p) -> QuantizedPosKey {
+            return {
+                static_cast<int32_t>(std::floor(p.x * invCell)),
+                static_cast<int32_t>(std::floor(p.y * invCell)),
+                static_cast<int32_t>(std::floor(p.z * invCell))
+            };
+        };
+
+        std::unordered_map<QuantizedPosKey, std::vector<const NormalBucket*>, QuantizedPosHash> grid;
+        grid.reserve(smoothNormalMap.size());
+        for (const auto& [k, b] : smoothNormalMap)
+            grid[makeCellKey(b.pos)].push_back(&b);
+
+        for (auto& [k, b] : smoothNormalMap)
+        {
+            float concavityAO = 1.0f;
+            if (b.concavityCount > 0)
+            {
+                float avgConc = b.concavitySum / static_cast<float>(b.concavityCount);
+                concavityAO = std::clamp(1.0f - std::max(0.0f, avgConc) * 1.15f, 0.45f, 1.0f);
+            }
+
+            QuantizedPosKey ck = makeCellKey(b.pos);
+            float occ = 0.0f;
+            uint32_t samples = 0;
+            for (int dz = -1; dz <= 1; ++dz)
+            {
+                for (int dy = -1; dy <= 1; ++dy)
+                {
+                    for (int dx = -1; dx <= 1; ++dx)
+                    {
+                        QuantizedPosKey nk{ck.x + dx, ck.y + dy, ck.z + dz};
+                        auto git = grid.find(nk);
+                        if (git == grid.end()) continue;
+                        for (const NormalBucket* nb : git->second)
+                        {
+                            if (nb == &b) continue;
+                            glm::vec3 diff = nb->pos - b.pos;
+                            float dist = glm::length(diff);
+                            if (dist < 0.02f || dist > radius) continue;
+                            float nd = glm::dot(diff / dist, b.unifiedNormal);
+                            if (nd > 0.18f)
+                            {
+                                occ += (nd - 0.18f) * (1.0f - dist / radius);
+                                if (++samples >= 12) break;
+                            }
+                        }
+                        if (samples >= 12) break;
+                    }
+                    if (samples >= 12) break;
+                }
+                if (samples >= 12) break;
+            }
+            float hemiAO = std::clamp(1.0f - occ * 0.28f, 0.42f, 1.0f);
+            b.vertexAO = std::min(concavityAO, hemiAO);
+        }
+    }
 
     // Build fast UV+material spatial index over prevFrame.polygons for polygon-count-independent 60 FPS interpolation!
     auto makePolyMatchKey = [](const CapturedPolygon& p) -> uint64_t {
@@ -682,6 +848,46 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         }
 
         assets_.RecordMeshGroup(poly.meshGroupHash, texHash);
+
+        // Suppress base-game baked planar blob shadows when reDS real-time PCF sun shadows are active
+        // (eliminates distracting double shadows under Link, NPCs, trees, and bushes!).
+        if (config_.graphics.useEnhancedRenderer && lightCfg.sunShadows && lightCfg.hideBakedShadows &&
+            poly.isPerspective && poly.translucent)
+        {
+            glm::vec3 worldUp = glm::vec3(worldToViewRot[1]);
+            if (std::fabs(glm::dot(poly.faceNormal, worldUp)) > 0.86f)
+            {
+                glm::vec3 bMin = poly.verts[0].viewPos;
+                glm::vec3 bMax = poly.verts[0].viewPos;
+                for (uint32_t i = 1; i < poly.numVerts; ++i)
+                {
+                    bMin = glm::min(bMin, poly.verts[i].viewPos);
+                    bMax = glm::max(bMax, poly.verts[i].viewPos);
+                }
+                glm::vec3 ext = bMax - bMin;
+                float maxExt = std::max({ext.x, ext.y, ext.z});
+                if (maxExt < focusZ * 0.45f)
+                {
+                    bool isBlobTex = (texFmt != 0) && assets_.IsTextureBlobShadow(texHash);
+                    bool isUntexDarkBlob = false;
+                    if (texFmt == 0)
+                    {
+                        float maxRgb = 0.0f;
+                        float avgA = 0.0f;
+                        for (uint32_t i = 0; i < poly.numVerts; ++i)
+                        {
+                            const auto& c = poly.verts[i].color;
+                            maxRgb = std::max({maxRgb, c.r, c.g, c.b});
+                            avgA += c.a;
+                        }
+                        avgA /= std::max<uint32_t>(poly.numVerts, 1u);
+                        isUntexDarkBlob = (maxRgb <= 0.20f && avgA < 0.94f);
+                    }
+                    if (isBlobTex || isUntexDarkBlob)
+                        continue;
+                }
+            }
+        }
 
         // Update shadow bounds for near/mid perspective geometry (exclude distant skybox domes!)
         bool polyIsDistant = false;
@@ -921,24 +1127,53 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 ++interpMatchedCount;
         }
 
+        // Stage 2 fallback: Object-tracking delta interpolation when exact polygon match fails!
+        glm::vec3 objDelta(0.0f);
+        bool useObjInterp = false;
+        if (doInterp && poly.isPerspective && !matchedPrevPoly && config_.graphics.objectTracking)
+        {
+            if (objectTracker_.GetPolyObjectDelta(pi, objDelta) && glm::length(objDelta) < maxInterpDisp * 2.0f)
+            {
+                useObjInterp = true;
+                ++interpMatchedCount;
+            }
+        }
+
         auto makeGPUVert = [&](uint32_t idx) -> MeshVertexGPU {
             const auto& sv = poly.verts[idx];
             MeshVertexGPU mv{};
-            mv.pos = matchedPrevPoly ? glm::mix(matchedPrevPoly->verts[idx].viewPos, sv.viewPos, interpAlpha) : sv.viewPos;
+            if (matchedPrevPoly)
+                mv.pos = glm::mix(matchedPrevPoly->verts[idx].viewPos, sv.viewPos, interpAlpha);
+            else if (useObjInterp)
+                mv.pos = sv.viewPos - objDelta * (1.0f - interpAlpha);
+            else
+                mv.pos = sv.viewPos;
             mv.normal = sv.viewNormal;
+            mv.vertexAO = 1.0f;
 
-            if (config_.graphics.useEnhancedRenderer && lightCfg.smoothedModels &&
-                poly.isPerspective && !poly.translucent)
+            if (computeWeld && poly.isPerspective && !poly.translucent)
             {
                 auto it = smoothNormalMap.find(MakeWeldKey(sv.viewPos));
-                if (it != smoothNormalMap.end() && it->second.isSmooth)
+                if (it != smoothNormalMap.end())
                 {
-                    // Unified watertight normal (length 1.0 -> smooth Phong displacement!)
-                    mv.normal = it->second.unifiedNormal;
+                    if (lightCfg.vertexAO)
+                        mv.vertexAO = it->second.vertexAO;
+                    if (lightCfg.smoothedModels)
+                    {
+                        if (it->second.isSmooth)
+                        {
+                            // Unified watertight normal (length 1.0 -> smooth Phong displacement!)
+                            mv.normal = it->second.unifiedNormal;
+                        }
+                        else
+                        {
+                            // Sharp crease / open boundary / flat vertex: pin tessellation (length 0.25)!
+                            mv.normal = mv.normal * 0.25f;
+                        }
+                    }
                 }
-                else
+                else if (lightCfg.smoothedModels)
                 {
-                    // Sharp crease / flat / boundary vertex: keep crisp lighting normal, pin tessellation (length 0.25)!
                     mv.normal = mv.normal * 0.25f;
                 }
             }
@@ -980,8 +1215,17 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             auto v1 = makeGPUVert(1);
             auto v2 = makeGPUVert(2);
             auto v3 = makeGPUVert(3);
-            stagedVerts_.push_back(v0); stagedVerts_.push_back(v1); stagedVerts_.push_back(v2);
-            stagedVerts_.push_back(v0); stagedVerts_.push_back(v2); stagedVerts_.push_back(v3);
+            // Shorter-diagonal quad split avoids diagonal creases/tears on non-planar DS quads
+            if (glm::length(v0.pos - v2.pos) <= glm::length(v1.pos - v3.pos))
+            {
+                stagedVerts_.push_back(v0); stagedVerts_.push_back(v1); stagedVerts_.push_back(v2);
+                stagedVerts_.push_back(v0); stagedVerts_.push_back(v2); stagedVerts_.push_back(v3);
+            }
+            else
+            {
+                stagedVerts_.push_back(v0); stagedVerts_.push_back(v1); stagedVerts_.push_back(v3);
+                stagedVerts_.push_back(v1); stagedVerts_.push_back(v2); stagedVerts_.push_back(v3);
+            }
             batch.vertexCount = 6;
         }
         else
@@ -1087,6 +1331,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glDepthFunc(GL_LESS);
         glDisable(GL_BLEND);
         glDisable(GL_CULL_FACE);
+        glEnable(GL_DEPTH_CLAMP);
         glEnable(GL_POLYGON_OFFSET_FILL);
         glPolygonOffset(1.4f, 3.0f);
         glClear(GL_DEPTH_BUFFER_BIT);
@@ -1098,6 +1343,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
         GLint locMV = glGetUniformLocation(shaders_.shadowProg, "uModelView");
         GLint locHasTex = glGetUniformLocation(shaders_.shadowProg, "uHasTex");
+        GLint locTexSize = glGetUniformLocation(shaders_.shadowProg, "uTexSize");
+        GLint locWrap = glGetUniformLocation(shaders_.shadowProg, "uWrapMode");
         glm::mat4 identity(1.0f);
 
         glBindVertexArray(dynVAO_);
@@ -1106,6 +1353,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         {
             if (!b.isPerspective || b.isDistant) continue;
             glUniform1i(locHasTex, b.texId != 0 ? 1 : 0);
+            glUniform2f(locTexSize, static_cast<float>(b.texW), static_cast<float>(b.texH));
+            glUniform1i(locWrap, b.wrapMode);
             if (b.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, b.texId); }
             glDrawArrays(GL_TRIANGLES, b.firstVertex, b.vertexCount);
         }
@@ -1119,6 +1368,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             if (!mesh.vao) continue;
             glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(bd.modelView));
             glUniform1i(locHasTex, (!bd.solidFoliage && bd.texId != 0) ? 1 : 0);
+            glUniform2f(locTexSize, static_cast<float>(bd.texW), static_cast<float>(bd.texH));
+            glUniform1i(locWrap, 0);
             if (!bd.solidFoliage && bd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bd.texId); }
             glBindVertexArray(mesh.vao);
             glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
@@ -1129,12 +1380,15 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         {
             glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(cmd.modelView));
             glUniform1i(locHasTex, cmd.texId != 0 ? 1 : 0);
+            glUniform2f(locTexSize, 1.0f, 1.0f);
+            glUniform1i(locWrap, 0);
             if (cmd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, cmd.texId); }
             glBindVertexArray(cmd.mesh->vao);
             glDrawArrays(GL_TRIANGLES, 0, cmd.mesh->vertexCount);
         }
         glBindVertexArray(0);
         glDisable(GL_POLYGON_OFFSET_FILL);
+        glDisable(GL_DEPTH_CLAMP);
     }
 
     // =========================================================================
@@ -1143,6 +1397,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glBindFramebuffer(GL_FRAMEBUFFER, gbufferFBO_);
     glViewport(0, 0, width3D_, height3D_);
     glEnable(GL_DEPTH_TEST);
+    glEnable(GL_DEPTH_CLAMP);
     glDepthFunc(GL_LEQUAL);
     glDisable(GL_CULL_FACE);
 
@@ -1330,6 +1585,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glDisable(GL_DEPTH_TEST);
+    glDisable(GL_DEPTH_CLAMP);
 
     // =========================================================================
     // PASS 3: Ambient Occlusion (SSAO / MXAO) + Bilateral Edge-Preserving Blur
@@ -1410,6 +1666,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glUniform1f(glGetUniformLocation(lp, "uContrast"), enhanced ? lightCfg.contrast : 1.0f);
     glUniform1f(glGetUniformLocation(lp, "uBrightness"), enhanced ? lightCfg.brightness : 1.0f);
 
+    glUniform1i(glGetUniformLocation(lp, "uVertexAO"), (enhanced && lightCfg.vertexAO) ? 1 : 0);
+    glUniform1f(glGetUniformLocation(lp, "uVertexAOIntensity"), lightCfg.vertexAOIntensity);
+
     bool fogOn = (frame.dispCnt & (1u << 7)) != 0;
     float fogR = static_cast<float>(frame.fogColor & 0x1Fu) / 31.0f;
     float fogG = static_cast<float>((frame.fogColor >> 5) & 0x1Fu) / 31.0f;
@@ -1430,6 +1689,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     if (!transBatches_.empty())
     {
         glEnable(GL_DEPTH_TEST);
+        glEnable(GL_DEPTH_CLAMP);
         glEnable(GL_BLEND);
         glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
         glEnable(GL_STENCIL_TEST);
@@ -1496,6 +1756,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
+        glDisable(GL_DEPTH_CLAMP);
         glDepthFunc(GL_LEQUAL);
     }
 
@@ -1660,13 +1921,16 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     bool updateTop = !isDual3D || is3DTop || useFrontBuffer;
     bool updateBot = !isDual3D || !is3DTop || useFrontBuffer;
 
+    bool unifiedJoin = (config_.display.layout == ScreenLayoutMode::UnifiedDualScreen || config_.display.joinScreensWidescreen) &&
+                       config_.display.widescreen3D;
     if (updateTop)
     {
         glBindFramebuffer(GL_FRAMEBUFFER, topScreenFBO_);
         glViewport(0, 0, compTopW_, compTopH_);
         glUniform1i(glGetUniformLocation(cp, "uScreenSelect"), 0);
         glUniform1i(glGetUniformLocation(cp, "uIs3DScreen"), is3DTop ? 1 : 0);
-        glUniform1i(glGetUniformLocation(cp, "uWidescreen"), (config_.display.widescreen3D && mainIsTop && is3DTop) ? 1 : 0);
+        glUniform1i(glGetUniformLocation(cp, "uWidescreen"),
+                    (config_.display.widescreen3D && is3DTop && (mainIsTop || unifiedJoin)) ? 1 : 0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 
@@ -1676,7 +1940,8 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
         glViewport(0, 0, compBotW_, compBotH_);
         glUniform1i(glGetUniformLocation(cp, "uScreenSelect"), 1);
         glUniform1i(glGetUniformLocation(cp, "uIs3DScreen"), is3DTop ? 0 : 1);
-        glUniform1i(glGetUniformLocation(cp, "uWidescreen"), (config_.display.widescreen3D && !mainIsTop && !is3DTop) ? 1 : 0);
+        glUniform1i(glGetUniformLocation(cp, "uWidescreen"),
+                    (config_.display.widescreen3D && !is3DTop && (!mainIsTop || unifiedJoin)) ? 1 : 0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
 

@@ -76,12 +76,36 @@ in vec2 vUV;
 uniform sampler2D uTex;
 uniform int uHasTex;
 uniform float uAlphaRef;
+uniform vec2 uTexSize;
+uniform int uWrapMode;
+
+vec2 ApplyDSWrapShadow(vec2 uv)
+{
+    bool repS = (uWrapMode & 1) != 0;
+    bool repT = (uWrapMode & 2) != 0;
+    bool flpS = (uWrapMode & 4) != 0;
+    bool flpT = (uWrapMode & 8) != 0;
+    vec2 halfPx = 0.5 / max(uTexSize, vec2(1.0));
+    if (repS)
+    {
+        if (flpS) { float m = mod(uv.x, 2.0); uv.x = (m >= 1.0) ? (2.0 - m) : m; uv.x = clamp(uv.x, halfPx.x, 1.0 - halfPx.x); }
+        else uv.x = fract(uv.x);
+    }
+    else uv.x = clamp(uv.x, halfPx.x, 1.0 - halfPx.x);
+    if (repT)
+    {
+        if (flpT) { float m = mod(uv.y, 2.0); uv.y = (m >= 1.0) ? (2.0 - m) : m; uv.y = clamp(uv.y, halfPx.y, 1.0 - halfPx.y); }
+        else uv.y = fract(uv.y);
+    }
+    else uv.y = clamp(uv.y, halfPx.y, 1.0 - halfPx.y);
+    return uv;
+}
 
 void main()
 {
     if (uHasTex != 0)
     {
-        float a = texture(uTex, vUV).a;
+        float a = texture(uTex, ApplyDSWrapShadow(vUV)).a;
         if (a <= max(uAlphaRef, 0.05)) discard;
     }
 }
@@ -95,6 +119,7 @@ layout(location = 0) in vec3 aViewPos;
 layout(location = 1) in vec3 aViewNormal;
 layout(location = 2) in vec2 aTexCoord;
 layout(location = 3) in vec4 aColor;
+layout(location = 4) in float aVertexAO;
 
 uniform mat4 uModelView;
 uniform mat4 uCameraDelta;
@@ -104,6 +129,7 @@ out vec3 vViewPos;
 out vec3 vViewNormal;
 out vec2 vUV;
 out vec4 vColor;
+out float vVertexAO;
 
 void main()
 {
@@ -114,6 +140,7 @@ void main()
     vViewNormal = (length(n) > 1e-5) ? normalize(n) : vec3(0.0, 0.0, 1.0);
     vUV = aTexCoord;
     vColor = aColor;
+    vVertexAO = aVertexAO;
     gl_Position = uProj * vp;
 }
 )";
@@ -124,6 +151,7 @@ layout(location = 0) in vec3 aViewPos;
 layout(location = 1) in vec3 aViewNormal;
 layout(location = 2) in vec2 aTexCoord;
 layout(location = 3) in vec4 aColor;
+layout(location = 4) in float aVertexAO;
 
 uniform mat4 uModelView;
 uniform mat4 uCameraDelta;
@@ -132,6 +160,7 @@ out vec3 tcPos;
 out vec3 tcNormal;
 out vec2 tcUV;
 out vec4 tcColor;
+out float tcAO;
 
 void main()
 {
@@ -143,6 +172,7 @@ void main()
     tcNormal = ((length(n) > 1e-5) ? normalize(n) : vec3(0.0, 0.0, 1.0)) * pinScale;
     tcUV = aTexCoord;
     tcColor = aColor;
+    tcAO = aVertexAO;
 }
 )";
 
@@ -154,11 +184,13 @@ in vec3 tcPos[];
 in vec3 tcNormal[];
 in vec2 tcUV[];
 in vec4 tcColor[];
+in float tcAO[];
 
 out vec3 tePos[];
 out vec3 teNormal[];
 out vec2 teUV[];
 out vec4 teColor[];
+out float teAO[];
 
 uniform float uTessLevel;
 
@@ -168,6 +200,7 @@ void main()
     teNormal[gl_InvocationID] = tcNormal[gl_InvocationID];
     teUV[gl_InvocationID] = tcUV[gl_InvocationID];
     teColor[gl_InvocationID] = tcColor[gl_InvocationID];
+    teAO[gl_InvocationID] = tcAO[gl_InvocationID];
 
     if (gl_InvocationID == 0)
     {
@@ -195,11 +228,13 @@ in vec3 tePos[];
 in vec3 teNormal[];
 in vec2 teUV[];
 in vec4 teColor[];
+in float teAO[];
 
 out vec3 vViewPos;
 out vec3 vViewNormal;
 out vec2 vUV;
 out vec4 vColor;
+out float vVertexAO;
 
 uniform mat4 uProj;
 uniform float uSmoothStrength;
@@ -225,7 +260,7 @@ void main()
 
     // Watertight Phong displacement: each vertex's tangent-plane contribution depends ONLY on
     // its own (pos, normal, pinFlag) — ZERO dependence on the opposite vertex of the triangle!
-    // Pinned sharp-crease vertices (length < 0.6) contribute 0 displacement so 90-deg frames stay straight.
+    // Pinned sharp-crease / open-boundary vertices (length < 0.6) contribute 0 displacement.
     float w0 = step(0.6, length(teNormal[0]));
     float w1 = step(0.6, length(teNormal[1]));
     float w2 = step(0.6, length(teNormal[2]));
@@ -234,9 +269,9 @@ void main()
     vec3 n1 = normalize(teNormal[1]);
     vec3 n2 = normalize(teNormal[2]);
 
-    vec3 d0 = w0 * ClampDisp(ProjectOntoPlane(pLinear, tePos[0], n0) - pLinear, min(length(pLinear - tePos[0]) * 0.22, 0.038));
-    vec3 d1 = w1 * ClampDisp(ProjectOntoPlane(pLinear, tePos[1], n1) - pLinear, min(length(pLinear - tePos[1]) * 0.22, 0.038));
-    vec3 d2 = w2 * ClampDisp(ProjectOntoPlane(pLinear, tePos[2], n2) - pLinear, min(length(pLinear - tePos[2]) * 0.22, 0.038));
+    vec3 d0 = w0 * ClampDisp(ProjectOntoPlane(pLinear, tePos[0], n0) - pLinear, min(length(pLinear - tePos[0]) * 0.14, 0.022));
+    vec3 d1 = w1 * ClampDisp(ProjectOntoPlane(pLinear, tePos[1], n1) - pLinear, min(length(pLinear - tePos[1]) * 0.14, 0.022));
+    vec3 d2 = w2 * ClampDisp(ProjectOntoPlane(pLinear, tePos[2], n2) - pLinear, min(length(pLinear - tePos[2]) * 0.14, 0.022));
 
     vec3 disp = u * d0 + v * d1 + w * d2;
     vec3 finalPos = pLinear + disp * uSmoothStrength;
@@ -246,6 +281,7 @@ void main()
     vViewNormal = finalNorm;
     vUV = u * teUV[0] + v * teUV[1] + w * teUV[2];
     vColor = u * teColor[0] + v * teColor[1] + w * teColor[2];
+    vVertexAO = u * teAO[0] + v * teAO[1] + w * teAO[2];
     gl_Position = uProj * vec4(finalPos, 1.0);
 }
 )";
@@ -256,6 +292,7 @@ in vec3 vViewPos;
 in vec3 vViewNormal;
 in vec2 vUV;
 in vec4 vColor;
+in float vVertexAO;
 
 layout(location = 0) out vec4 oAlbedo;
 layout(location = 1) out vec4 oNormal;
@@ -308,14 +345,14 @@ vec2 ApplyDSWrapFloat(vec2 uv)
 
     if (repS)
     {
-        if (flpS) { float m = mod(uv.x, 2.0); uv.x = (m >= 1.0) ? (2.0 - m) : m; }
+        if (flpS) { float m = mod(uv.x, 2.0); uv.x = (m >= 1.0) ? (2.0 - m) : m; uv.x = clamp(uv.x, halfPx.x, 1.0 - halfPx.x); }
         else uv.x = fract(uv.x);
     }
     else uv.x = clamp(uv.x, halfPx.x, 1.0 - halfPx.x);
 
     if (repT)
     {
-        if (flpT) { float m = mod(uv.y, 2.0); uv.y = (m >= 1.0) ? (2.0 - m) : m; }
+        if (flpT) { float m = mod(uv.y, 2.0); uv.y = (m >= 1.0) ? (2.0 - m) : m; uv.y = clamp(uv.y, halfPx.y, 1.0 - halfPx.y); }
         else uv.y = fract(uv.y);
     }
     else uv.y = clamp(uv.y, halfPx.y, 1.0 - halfPx.y);
@@ -392,15 +429,19 @@ vec4 SampleTextureFiltered(vec2 uv)
         return texture(uTex, ApplyDSWrapFloat(uv));
 
     if (uTexFilter == 0)
-    {
         return FetchDSTexel(ivec2(floor(uv * uTexSize)));
-    }
-    else if (uTexFilter == 1)
+
+    vec2 ddx = dFdx(uv);
+    vec2 ddy = dFdy(uv);
+    float footprint = max(length(ddx * uTexSize), length(ddy * uTexSize));
+
+    vec4 sharpCol;
+    if (uTexFilter == 1)
     {
         vec2 tc = uv * uTexSize - 0.5;
         ivec2 p = ivec2(floor(tc));
         vec2 f = fract(tc);
-        return AlphaSafeMix4(
+        sharpCol = AlphaSafeMix4(
             FetchDSTexel(p),
             FetchDSTexel(p + ivec2(1, 0)),
             FetchDSTexel(p + ivec2(0, 1)),
@@ -410,7 +451,7 @@ vec4 SampleTextureFiltered(vec2 uv)
     }
     else if (uTexFilter == 2)
     {
-        return SampleEdgeUpscale(uv);
+        sharpCol = SampleEdgeUpscale(uv);
     }
     else
     {
@@ -422,7 +463,7 @@ vec4 SampleTextureFiltered(vec2 uv)
         vec2 w1 = 1.0 - 2.5 * f2 + 1.5 * f3;
         vec2 w2 = 0.5 * f + 2.0 * f2 - 1.5 * f3;
         vec2 s = clamp(w2 / max(w1 + w2, vec2(1e-4)), 0.0, 1.0);
-        return AlphaSafeMix4(
+        sharpCol = AlphaSafeMix4(
             FetchDSTexel(p),
             FetchDSTexel(p + ivec2(1, 0)),
             FetchDSTexel(p + ivec2(0, 1)),
@@ -430,6 +471,15 @@ vec4 SampleTextureFiltered(vec2 uv)
             s
         );
     }
+
+    // Grazing-angle / distant mipmap anti-aliasing blend for shimmer-free temporal stability
+    if (footprint > 1.35)
+    {
+        float mipBlend = smoothstep(1.35, 3.0, footprint);
+        vec4 mipCol = textureGrad(uTex, ApplyDSWrapFloat(uv), ddx, ddy);
+        return mix(sharpCol, mipCol, mipBlend);
+    }
+    return sharpCol;
 }
 
 void main()
@@ -478,7 +528,7 @@ void main()
     if (!gl_FrontFacing) n = -n;
 
     oAlbedo = col;
-    oNormal = vec4(n, 1.0);
+    oNormal = vec4(n, clamp(vVertexAO, 0.0, 1.0));
     oViewPos = vec4(vViewPos, uIsPerspective != 0 ? 1.0 : 0.0);
     oMaterial = vec4(
         uFogEnable != 0 ? 1.0 : 0.0,
@@ -498,6 +548,7 @@ in vec3 vViewPos;
 in vec3 vViewNormal;
 in vec2 vUV;
 in vec4 vColor;
+in float vVertexAO;
 
 out vec4 oColor;
 
@@ -835,6 +886,9 @@ uniform float uSaturation;
 uniform float uContrast;
 uniform float uBrightness;
 
+uniform int uVertexAO;
+uniform float uVertexAOIntensity;
+
 uniform int uFogEnableGlobal;
 uniform vec4 uFogColor;
 uniform float uFogStart;
@@ -927,14 +981,21 @@ void main()
     if (vpData.w > 0.5)
     {
         vec3 P = vpData.xyz;
-        vec3 N = normalize(texture(uNormalTex, vUV).xyz);
+        vec4 normData = texture(uNormalTex, vUV);
+        vec3 N = normalize(normData.xyz);
+        float vAO = clamp(normData.a, 0.0, 1.0);
         vec3 V = normalize(-P);
         bool isToon = (matData.a > 0.5);
         bool isFoliage = (matData.g < 0.95);
 
-        // 1. Ambient Occlusion (SSAO / MXAO — softened on toon characters & lush foliage!)
+        // 1. Ambient Occlusion (Screen-Space SSAO/MXAO + temporally rock-solid Per-Vertex AO)
         float rawAO = texture(uAOTex, vUV).r;
         float ao = isToon ? mix(1.0, rawAO, 0.50) : (isFoliage ? mix(1.0, rawAO, 0.60) : rawAO);
+        if (uVertexAO != 0)
+        {
+            float vMul = mix(1.0, vAO, clamp(uVertexAOIntensity, 0.0, 1.2) * (isToon ? 0.55 : 1.0));
+            ao *= mix(1.0, vMul, 0.85);
+        }
         col *= ao;
 
         // 2. Real-time Sun Shadows + Gentle Half-Lambert Directional Fill

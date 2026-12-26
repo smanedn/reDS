@@ -290,17 +290,48 @@ void DisplayCompositor::RenderViewport(const RemasterRenderer3D& renderer,
 
     case ScreenLayoutMode::UnifiedDualScreen:
     {
-        // Stitched seamless top+bottom view (e.g. Animal Crossing Wild World / Dual-screen 3D!)
-        float unifiedAspect = disp.widescreen3D ? (16.0f / 9.0f) : (256.0f / 384.0f);
+        // Profile Scene Joiner: stitch Top + Bottom seamlessly into ONE panoramic widescreen 16:9 scene
+        // with aspect-preserving vertical crops & hinge gap compensation (zero squashing!)
+        float unifiedAspect = disp.widescreen3D ? mainAspect : (256.0f / 384.0f);
         ScreenRect box = FitAspect(areaX, areaY, areaW, areaH, unifiedAspect);
-        float halfH = box.h * 0.5f;
-        ScreenRect topR{box.x, box.y, box.w, halfH};
-        ScreenRect botR{box.x, box.y + halfH, box.w, halfH};
+        float topWeight = disp.widescreen3D ? std::clamp(disp.joinTopWeight, 0.20f, 0.80f) : 0.50f;
+        float topH = box.h * topWeight;
+        float botH = box.h - topH;
+        ScreenRect topR{box.x, box.y, box.w, topH};
+        ScreenRect botR{box.x, box.y + topH, box.w, botH};
         mainRect_ = mainIsTop ? topR : botR;
         subRect_ = mainIsTop ? botR : topR;
 
-        DrawCard(renderer.GetTopScreenTexture(), topR, windowH, fullUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
-        DrawCard(renderer.GetBottomScreenTexture(), botR, windowH, fullUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
+        if (disp.widescreen3D)
+        {
+            float fullSingleH = box.w / mainAspect;
+            float topCropFrac = std::clamp(topH / std::max(fullSingleH, 1.0f), 0.25f, 1.0f);
+            float botCropFrac = std::clamp(botH / std::max(fullSingleH, 1.0f), 0.25f, 1.0f);
+            float gap = std::clamp(disp.joinSeamGap, 0.0f, 0.25f);
+
+            // GL v=0 is bottom, v=1 is top
+            float topV0 = std::clamp(gap, 0.0f, 1.0f - topCropFrac);
+            float topV1 = std::min(1.0f, topV0 + topCropFrac);
+            float botV1 = std::clamp(1.0f - gap, botCropFrac, 1.0f);
+            float botV0 = std::max(0.0f, botV1 - botCropFrac);
+
+            glm::vec4 topUV(0.0f, topV0, 1.0f, topV1);
+            glm::vec4 botUV(0.0f, botV0, 1.0f, botV1);
+            DrawCard(renderer.GetTopScreenTexture(), topR, windowH, topUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
+            DrawCard(renderer.GetBottomScreenTexture(), botR, windowH, botUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
+            if (disp.joinBlendSeam)
+            {
+                // Subtle translucent feather across seam boundary
+                ScreenRect seamR{box.x, box.y + topH - 6.0f, box.w, 12.0f};
+                glm::vec4 seamUV(0.0f, std::max(0.0f, botV1 - 0.03f), 1.0f, botV1);
+                DrawCard(renderer.GetBottomScreenTexture(), seamR, windowH, seamUV, 0.0f, 0.35f, 0.0f, glm::vec4(0.0f));
+            }
+        }
+        else
+        {
+            DrawCard(renderer.GetTopScreenTexture(), topR, windowH, fullUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
+            DrawCard(renderer.GetBottomScreenTexture(), botR, windowH, fullUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
+        }
         break;
     }
 
@@ -366,6 +397,16 @@ bool DisplayCompositor::MapMouseToTouch(float mouseX, float mouseY, const AppCon
         // Exact inverse of DSCompositeFS centered 4:3 HUD mapping inside 16:9 widescreen 3D!
         // Clicking any 2D HUD button (Menu, items, dialogue) hits the exact DS pixel; wings clamp cleanly to 0/255.
         nx = std::clamp((nx - 0.5f) * lastAspectScale_ + 0.5f, 0.0f, 1.0f);
+    }
+    else if (!bottomIsMain_ && config.display.layout == ScreenLayoutMode::UnifiedDualScreen && config.display.widescreen3D)
+    {
+        float mainAspect = config.display.autoWindowAspect
+            ? (viewportRect_.w / std::max(viewportRect_.h, 1.0f))
+            : config.display.aspectRatio;
+        float fullSingleH = touchRect->w / std::max(mainAspect, 1.0f);
+        float botCropFrac = std::clamp(touchRect->h / std::max(fullSingleH, 1.0f), 0.25f, 1.0f);
+        float gap = std::clamp(config.display.joinSeamGap, 0.0f, 0.25f);
+        ny = std::clamp(gap + ny * botCropFrac, 0.0f, 1.0f);
     }
     else if (!bottomIsMain_ && config.display.pipCropEnabled &&
              (config.display.layout == ScreenLayoutMode::WidescreenSingleWithPiP ||

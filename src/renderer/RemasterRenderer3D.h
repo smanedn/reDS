@@ -12,6 +12,7 @@
 #include "PlatformOGL.h"
 #include "core/ClipRecorder.h"
 #include "core/Config.h"
+#include "renderer/ObjectTracker.h"
 #include "renderer/ProceduralMeshes.h"
 #include "renderer/RemasterShaders.h"
 
@@ -71,6 +72,8 @@ public:
     uint32_t LastNative3DRateHz() const { return lastNative3DRateHz_; }
     bool LastInterpActive() const { return lastInterpActive_; }
     int LastInterpMatchPercent() const { return lastInterpMatchPct_; }
+    uint32_t LastTrackedObjectCount() const { return objectTracker_.TrackedObjectCount(); }
+    uint32_t LastMatchedObjectCount() const { return objectTracker_.MatchedObjectCount(); }
 
 private:
     RemasterRenderer3D(AppConfig& config, AssetManager& assets);
@@ -206,6 +209,11 @@ private:
     bool lastInterpActive_ = false;
     int lastInterpMatchPct_ = 0;
     float smoothedShadowRadius_ = 0.0f;
+    ObjectTracker objectTracker_{};
+    glm::mat4 smoothedWorldToViewRot_{1.0f};
+    bool hasSmoothedWorldRot_ = false;
+    float smoothedFocusZ_ = 10.0f;
+    uint64_t lastTrackedFrameIndex_ = 0;
     uint64_t renderTick_ = 0;
 };
 

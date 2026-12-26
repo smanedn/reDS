@@ -206,6 +206,13 @@ void GeometryCapture::OnPolygonSubmitted(int numVerts,
     glm::vec3 e2 = poly.verts[2].viewPos - poly.verts[0].viewPos;
     glm::vec3 faceN = glm::cross(e1, e2);
     float faceLen = glm::length(faceN);
+    if (faceLen < 1e-6f && numVerts == 4)
+    {
+        // Degenerate first triangle on quad: fall back to second triangle so normal stays valid
+        glm::vec3 e3 = poly.verts[3].viewPos - poly.verts[0].viewPos;
+        faceN = glm::cross(e2, e3);
+        faceLen = glm::length(faceN);
+    }
     if (faceLen > 1e-6f)
     {
         faceN /= faceLen;
@@ -274,7 +281,7 @@ void GeometryCapture::OnPolygonSubmitted(int numVerts,
         buildFrame_.mainProjMatrix = poly.projMatrix;
     }
 
-    if (buildFrame_.polygons.size() < 4096)
+    if (buildFrame_.polygons.size() < 16384)
         buildFrame_.polygons.push_back(poly);
 }
 

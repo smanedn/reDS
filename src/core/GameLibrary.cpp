@@ -32,6 +32,29 @@ std::string RegionFromCode(char code)
     }
 }
 
+std::string PublisherFromMakerCode(const std::string& maker)
+{
+    if (maker == "01") return "Nintendo";
+    if (maker == "08") return "Capcom";
+    if (maker == "A4") return "Konami";
+    if (maker == "AF") return "Namco Bandai";
+    if (maker == "41") return "Ubisoft";
+    if (maker == "52") return "Activision";
+    if (maker == "69") return "Electronic Arts";
+    if (maker == "8P") return "Sega";
+    if (maker == "GD") return "Square Enix";
+    if (maker == "EB") return "Atlus";
+    if (maker == "DA") return "Tomy";
+    if (maker == "5D") return "Midway";
+    if (maker == "78") return "THQ";
+    if (maker == "4F") return "Eidos";
+    if (maker == "20") return "Destination";
+    if (maker == "E9") return "Natsume";
+    if (maker == "99") return "Marvelous";
+    if (maker == "00") return "Homebrew";
+    return maker.empty() ? "Unknown" : ("Maker " + maker);
+}
+
 std::string Utf16ToAsciiClean(const char16_t* src, size_t maxLen)
 {
     std::string out;
@@ -136,10 +159,19 @@ bool GameLibrary::ParseRomEntry(const std::string& romPath, const std::string& p
     {
         if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
     }
+    out.makerCode.assign(hdr.MakerCode, 2);
+    for (char& c : out.makerCode)
+    {
+        if (!std::isalnum(static_cast<unsigned char>(c))) c = '0';
+    }
     out.region = RegionFromCode(hdr.GameCode[3]);
+    out.platform = (hdr.UnitCode & 0x02) ? "DSi" : "DS";
+    out.romRevision = hdr.ROMVersion;
+    out.publisher = PublisherFromMakerCode(out.makerCode);
 
     std::error_code ec;
     out.fileSize = fs::file_size(fs::u8path(romPath), ec);
+    out.sizeMB = std::max<uint32_t>(1u, static_cast<uint32_t>((out.fileSize + 524288ULL) / (1024ULL * 1024ULL)));
 
     // Check if a remaster pack exists for this game code (exact or 3-char prefix)
     if (!packsDir.empty())
@@ -152,8 +184,9 @@ bool GameLibrary::ParseRomEntry(const std::string& romPath, const std::string& p
     std::string fallbackTitle(hdr.GameTitle, strnlen(hdr.GameTitle, 12));
     if (fallbackTitle.empty()) fallbackTitle = fs::u8path(romPath).stem().string();
     out.title = fallbackTitle;
+    out.mainTitle = fallbackTitle;
 
-    // Try reading banner (English/Italian title + 32x32 icon)
+    // Try reading banner (English 3-line title + 32x32 icon)
     uint8_t iconRGBA[32 * 32 * 4]{};
     bool hasBannerIcon = false;
     if (hdr.BannerOffset >= 0x200)
@@ -166,21 +199,52 @@ bool GameLibrary::ParseRomEntry(const std::string& romPath, const std::string& p
             std::string fullTitle = Utf16ToAsciiClean(banner.EnglishTitle, 128);
             if (!fullTitle.empty())
             {
-                auto nl = fullTitle.find('\n');
-                if (nl != std::string::npos)
+                std::vector<std::string> lines;
+                size_t pos = 0;
+                while (pos < fullTitle.size())
                 {
-                    out.title = fullTitle.substr(0, nl);
-                    std::string rest = fullTitle.substr(nl + 1);
-                    auto nl2 = rest.find('\n');
-                    // Line 2 is usually game subtitle (e.g. "Phantom Hourglass"), line 3 is publisher ("Nintendo")
-                    if (nl2 != std::string::npos)
-                        out.subTitle = rest.substr(0, nl2);
-                    else
-                        out.subTitle = rest;
+                    size_t nl = fullTitle.find('\n', pos);
+                    std::string seg = (nl == std::string::npos) ? fullTitle.substr(pos) : fullTitle.substr(pos, nl - pos);
+                    while (!seg.empty() && (seg.back() == ' ' || seg.back() == '\t')) seg.pop_back();
+                    if (!seg.empty()) lines.push_back(seg);
+                    if (nl == std::string::npos) break;
+                    pos = nl + 1;
                 }
-                else
+
+                if (lines.size() >= 3)
                 {
-                    out.title = fullTitle;
+                    out.seriesPrefix = lines[0];
+                    out.mainTitle = lines[1];
+                    out.subTitle = lines[1];
+                    out.publisher = lines[2];
+                    if (!out.seriesPrefix.empty() && out.seriesPrefix.back() == ':')
+                        out.title = out.seriesPrefix + " " + out.mainTitle;
+                    else
+                        out.title = out.seriesPrefix + " " + out.mainTitle;
+                }
+                else if (lines.size() == 2)
+                {
+                    out.seriesPrefix.clear();
+                    out.mainTitle = lines[0];
+                    out.title = lines[0];
+                    // If line 1 ends with ':' then line 2 is subtitle, else line 2 is publisher
+                    if (!lines[0].empty() && lines[0].back() == ':')
+                    {
+                        out.seriesPrefix = lines[0];
+                        out.mainTitle = lines[1];
+                        out.subTitle = lines[1];
+                        out.title = lines[0] + " " + lines[1];
+                    }
+                    else
+                    {
+                        out.publisher = lines[1];
+                    }
+                }
+                else if (lines.size() == 1)
+                {
+                    out.seriesPrefix.clear();
+                    out.mainTitle = lines[0];
+                    out.title = lines[0];
                 }
             }
             DecodeNDSIcon(banner.Icon, banner.Palette, iconRGBA);

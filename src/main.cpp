@@ -725,13 +725,13 @@ int RunVerifyAll(SDL_Window* window,
     config.display.layout = origLayout;
     printf("[reDS VerifyAll]   PASS: All 5 layouts rendered & 16:9 touch mapping exact!\n");
 
-    // 3. Verify all 10 UI Tabs (Light + Dark), Koji In-Game Overlay & Live Lighting Drawer (F1)!
-    printf("[reDS VerifyAll] 3. Testing all 10 UI Tabs (Light + Dark), Koji Overlay & Live Lighting Drawer...\n");
+    // 3. Verify all 11 UI Tabs (Light + Dark) & Live Lighting Drawer (F1)!
+    printf("[reDS VerifyAll] 3. Testing all 11 UI Tabs (Light + Dark) & Live Lighting Drawer...\n");
     reDS::UI::SetCursorPalette(config.uiCursorColor);
     for (int theme = 0; theme < 2; ++theme)
     {
         reDS::UI::ApplyTheme(theme == 1);
-        for (int ti = 0; ti < 10; ++ti)
+        for (int ti = 0; ti < 11; ++ti)
         {
             glBindFramebuffer(GL_FRAMEBUFFER, 0);
             glViewport(0, 0, winW, winH);
@@ -748,7 +748,7 @@ int RunVerifyAll(SDL_Window* window,
             ImGui::Render();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-            if (theme == 0 && (ti == 0 || ti == 1 || ti == 4 || ti == 8 || ti == 9))
+            if (theme == 0 && (ti == 0 || ti == 3 || ti == 4 || ti == 10))
             {
                 char fname[64];
                 std::snprintf(fname, sizeof(fname), "ui_light_tab%d.png", ti);
@@ -761,25 +761,6 @@ int RunVerifyAll(SDL_Window* window,
                 saveWindowPNG(fname);
             }
         }
-    }
-    // Koji In-Game Quick Pause Overlay + Flyout over live 3D game!
-    reDS::UI::ApplyTheme(false);
-    {
-        glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        glViewport(0, 0, winW, winH);
-        glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
-        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
-        compositor.RenderViewport(*r, config, emulator.Is3DOnTopScreen(),
-                                  winW, winH, 0, 0, static_cast<float>(winW), static_cast<float>(winH));
-        ImGui_ImplOpenGL3_NewFrame();
-        ImGui_ImplSDL2_NewFrame();
-        ImGui::NewFrame();
-        ui.SetMenuOpen(true);
-        ui.SetInGameQuickMenu(true);
-        ui.Render(winW, winH);
-        ImGui::Render();
-        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
-        saveWindowPNG("ui_koji_ingame_overlay.png");
     }
     // Live Lighting Drawer (F1) beside live 3D game!
     reDS::UI::ApplyTheme(false);

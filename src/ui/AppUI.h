@@ -24,7 +24,8 @@ enum class MainTab : int
     Controls = 6,
     Cheats = 7,
     Packs = 8,
-    Assets = 9
+    Assets = 9,
+    System = 10
 };
 
 class AppUI
@@ -38,7 +39,7 @@ public:
           ClipRecorder& clips,
           DisplayCompositor& compositor);
 
-    // Draws the complete Koji-styled reDS interface
+    // Draws the exact floating reDS HUD shell matching reference screenshot
     void Render(int windowW, int windowH);
 
     // Computes where the game viewport should render
@@ -46,32 +47,9 @@ public:
                              float& outX, float& outY, float& outW, float& outH) const;
 
     bool IsMenuOpen() const { return menuOpen_; }
-    void SetMenuOpen(bool open)
-    {
-        menuOpen_ = open;
-        if (!open) inGameQuickMenu_ = false;
-    }
-    void SetActiveTab(MainTab tab)
-    {
-        activeTab_ = tab;
-        inGameQuickMenu_ = false;
-    }
-    void ToggleMenu()
-    {
-        if (!menuOpen_)
-        {
-            menuOpen_ = true;
-            inGameQuickMenu_ = emulator_.IsLoaded();
-        }
-        else
-        {
-            menuOpen_ = false;
-            inGameQuickMenu_ = false;
-        }
-    }
-
-    bool IsInGameQuickMenu() const { return menuOpen_ && inGameQuickMenu_ && emulator_.IsLoaded(); }
-    void SetInGameQuickMenu(bool quick) { inGameQuickMenu_ = quick; }
+    void SetMenuOpen(bool open) { menuOpen_ = open; }
+    void SetActiveTab(MainTab tab) { activeTab_ = tab; }
+    void ToggleMenu() { menuOpen_ = !menuOpen_; }
 
     bool IsLightingDrawerOpen() const { return lightingDrawerOpen_; }
     void SetLightingDrawerOpen(bool open) { lightingDrawerOpen_ = open; }
@@ -93,17 +71,16 @@ public:
     void NotifyStatus(const std::string& msg);
 
 private:
-    void RenderTopNavBar(int windowW);
-    void RenderControlCenter(int windowW, int windowH);
-    void RenderInGameOverlay(int windowW, int windowH);
+    void RenderFloatingShell(int windowW, int windowH);
     void RenderLiveLightingDrawer(int windowW, int windowH);
     void RenderReplayStudioBar(int windowW, int windowH);
     void RenderPausedBanner(int windowW);
     void RenderFpsBadge();
     void RenderToast(int windowW, int windowH);
+    void RenderRomInfoPopup();
 
-    // All 10 reDS Tabs
-    void RenderTabGames();
+    // All 11 reDS Tabs
+    void RenderTabGames(float panelW, float bodyH);
     void RenderTabStates();
     void RenderTabClips();
     void RenderTabDisplay();
@@ -113,9 +90,10 @@ private:
     void RenderTabCheats();
     void RenderTabPacks();
     void RenderTabAssets();
+    void RenderTabSystem();
 
-    void ToggleSoundMute();
-    void CloseActiveGame();
+    const GameEntry* GetHeaderGameEntry() const;
+    void StopActiveGame();
 
     AppConfig& config_;
     Emulator& emulator_;
@@ -127,16 +105,11 @@ private:
 
     MainTab activeTab_ = MainTab::Games;
     bool menuOpen_ = true;
-    bool inGameQuickMenu_ = false;
     bool lightingDrawerOpen_ = false;
     bool screenshotRequested_ = false;
+    bool showRomInfoPopup_ = false;
     int rebindingKeyIdx_ = -1;
     int selectedGameIdx_ = 0;
-
-    // Rolling FPS history for Koji Activity & Performance widget
-    float fpsHistory_[48]{};
-    int fpsHistoryHead_ = 0;
-    double lastFpsSampleTime_ = -1.0;
 
     // Input text buffers
     char searchBuf_[128]{};

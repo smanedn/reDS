@@ -51,6 +51,10 @@ bool RemasterPackManager::LoadPackFile(const std::string& jsonPath, RemasterPack
             out.display.pipCropMaxY = d.value("pipCropMaxY", out.display.pipCropMaxY);
             out.display.cameraFovScale = d.value("cameraFovScale", out.display.cameraFovScale);
             out.display.cameraZoom = d.value("cameraZoom", out.display.cameraZoom);
+            out.display.joinScreensWidescreen = d.value("joinScreensWidescreen", out.display.joinScreensWidescreen);
+            out.display.joinSeamGap = d.value("joinSeamGap", out.display.joinSeamGap);
+            out.display.joinTopWeight = d.value("joinTopWeight", out.display.joinTopWeight);
+            out.display.joinBlendSeam = d.value("joinBlendSeam", out.display.joinBlendSeam);
         }
         else
         {
@@ -83,6 +87,9 @@ bool RemasterPackManager::LoadPackFile(const std::string& jsonPath, RemasterPack
             out.lighting.saturation = l.value("saturation", out.lighting.saturation);
             out.lighting.contrast = l.value("contrast", out.lighting.contrast);
             out.lighting.brightness = l.value("brightness", out.lighting.brightness);
+            out.lighting.vertexAO = l.value("vertexAO", out.lighting.vertexAO);
+            out.lighting.vertexAOIntensity = l.value("vertexAOIntensity", out.lighting.vertexAOIntensity);
+            out.lighting.hideBakedShadows = l.value("hideBakedShadows", out.lighting.hideBakedShadows);
         }
         else
         {
@@ -281,7 +288,11 @@ bool RemasterPackManager::SavePackFromCurrentConfig(const std::string& packsDir,
             {"pipCropMaxX", d.pipCropMaxX},
             {"pipCropMaxY", d.pipCropMaxY},
             {"cameraFovScale", d.cameraFovScale},
-            {"cameraZoom", d.cameraZoom}
+            {"cameraZoom", d.cameraZoom},
+            {"joinScreensWidescreen", d.joinScreensWidescreen},
+            {"joinSeamGap", d.joinSeamGap},
+            {"joinTopWeight", d.joinTopWeight},
+            {"joinBlendSeam", d.joinBlendSeam}
         }},
         {"lighting", {
             {"aoMode", static_cast<int>(l.aoMode)},
@@ -305,7 +316,10 @@ bool RemasterPackManager::SavePackFromCurrentConfig(const std::string& packsDir,
             {"bloomThreshold", l.bloomThreshold},
             {"saturation", l.saturation},
             {"contrast", l.contrast},
-            {"brightness", l.brightness}
+            {"brightness", l.brightness},
+            {"vertexAO", l.vertexAO},
+            {"vertexAOIntensity", l.vertexAOIntensity},
+            {"hideBakedShadows", l.hideBakedShadows}
         }},
         {"textures", existingTextures},
         {"models", existingModels},

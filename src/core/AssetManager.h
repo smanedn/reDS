@@ -38,6 +38,7 @@ struct DecodedTextureInfo
     int format = 0;
     bool isReplaced = false;
     bool isFoliageCutout = false; // True only for alpha-cutout green foliage sprites (never opaque paintings/props!)
+    bool isBlobShadowTex = false; // True for base-game planar dark translucent drop-shadow blobs
     std::string replacementPath;
     BillboardStyle billboardRule = BillboardStyle::Auto;
     uint64_t lastSeenFrame = 0;
@@ -50,6 +51,7 @@ struct MeshVertexGPU
     glm::vec3 normal{0.0f, 1.0f, 0.0f};
     glm::vec2 uv{0.0f};
     glm::vec4 color{1.0f};
+    float vertexAO = 1.0f;
 };
 
 struct CustomMeshGPU
@@ -99,7 +101,9 @@ public:
     BillboardStyle GetBillboardRule(uint64_t texHash) const;
     const std::unordered_map<uint64_t, BillboardStyle>& GetBillboardRules() const { return billboardRules_; }
     bool IsTextureFoliageCutout(uint64_t texHash) const;
+    bool IsTextureBlobShadow(uint64_t texHash) const;
     uint32_t GetFoliageSolidTexture(uint64_t texHash) const;
+    size_t GetActiveOverrideCount() const;
     void ApplyAnisotropy(bool enabled);
 
     const CustomMeshGPU* GetModelOverride(uint64_t meshHash) const;

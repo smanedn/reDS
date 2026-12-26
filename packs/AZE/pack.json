@@ -19,7 +19,8 @@
     "pipCornerRadius": 12.0,
     "pipCropEnabled": false,
     "cameraFovScale": 1.0,
-    "cameraZoom": 1.0
+    "cameraZoom": 1.0,
+    "joinScreensWidescreen": false
   },
   "lighting": {
     "aoMode": 2,
@@ -40,6 +41,9 @@
     "bloomEnabled": true,
     "bloomIntensity": 0.20,
     "saturation": 1.12,
-    "contrast": 1.05
+    "contrast": 1.05,
+    "vertexAO": true,
+    "vertexAOIntensity": 0.65,
+    "hideBakedShadows": true
   }
 }

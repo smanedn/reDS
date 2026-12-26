@@ -78,6 +78,10 @@ bool AppConfig::Load(const std::string& path)
             display.pipCropMaxY = d.value("pipCropMaxY", display.pipCropMaxY);
             display.cameraFovScale = d.value("cameraFovScale", display.cameraFovScale);
             display.cameraZoom = d.value("cameraZoom", display.cameraZoom);
+            display.joinScreensWidescreen = d.value("joinScreensWidescreen", display.joinScreensWidescreen);
+            display.joinSeamGap = d.value("joinSeamGap", display.joinSeamGap);
+            display.joinTopWeight = d.value("joinTopWeight", display.joinTopWeight);
+            display.joinBlendSeam = d.value("joinBlendSeam", display.joinBlendSeam);
         }
 
         if (j.contains("graphics"))
@@ -87,6 +91,7 @@ bool AppConfig::Load(const std::string& path)
             graphics.texFilter = static_cast<TexFilterMode>(g.value("texFilter", static_cast<int>(graphics.texFilter)));
             graphics.anisotropicFiltering = g.value("anisotropicFiltering", graphics.anisotropicFiltering);
             graphics.frameInterpolation60 = g.value("frameInterpolation60", graphics.frameInterpolation60);
+            graphics.objectTracking = g.value("objectTracking", graphics.objectTracking);
             graphics.vsync = g.value("vsync", graphics.vsync);
             graphics.showFpsOverlay = g.value("showFpsOverlay", graphics.showFpsOverlay);
             graphics.useEnhancedRenderer = g.value("useEnhancedRenderer", graphics.useEnhancedRenderer);
@@ -116,6 +121,9 @@ bool AppConfig::Load(const std::string& path)
                 graphics.lighting.saturation = l.value("saturation", graphics.lighting.saturation);
                 graphics.lighting.contrast = l.value("contrast", graphics.lighting.contrast);
                 graphics.lighting.brightness = l.value("brightness", graphics.lighting.brightness);
+                graphics.lighting.vertexAO = l.value("vertexAO", graphics.lighting.vertexAO);
+                graphics.lighting.vertexAOIntensity = l.value("vertexAOIntensity", graphics.lighting.vertexAOIntensity);
+                graphics.lighting.hideBakedShadows = l.value("hideBakedShadows", graphics.lighting.hideBakedShadows);
             }
         }
 
@@ -188,7 +196,11 @@ bool AppConfig::Save(const std::string& path) const
         {"pipCropMaxX", display.pipCropMaxX},
         {"pipCropMaxY", display.pipCropMaxY},
         {"cameraFovScale", display.cameraFovScale},
-        {"cameraZoom", display.cameraZoom}
+        {"cameraZoom", display.cameraZoom},
+        {"joinScreensWidescreen", display.joinScreensWidescreen},
+        {"joinSeamGap", display.joinSeamGap},
+        {"joinTopWeight", display.joinTopWeight},
+        {"joinBlendSeam", display.joinBlendSeam}
     };
 
     j["graphics"] = {
@@ -196,6 +208,7 @@ bool AppConfig::Save(const std::string& path) const
         {"texFilter", static_cast<int>(graphics.texFilter)},
         {"anisotropicFiltering", graphics.anisotropicFiltering},
         {"frameInterpolation60", graphics.frameInterpolation60},
+        {"objectTracking", graphics.objectTracking},
         {"vsync", graphics.vsync},
         {"showFpsOverlay", graphics.showFpsOverlay},
         {"useEnhancedRenderer", graphics.useEnhancedRenderer},
@@ -221,7 +234,10 @@ bool AppConfig::Save(const std::string& path) const
             {"bloomThreshold", graphics.lighting.bloomThreshold},
             {"saturation", graphics.lighting.saturation},
             {"contrast", graphics.lighting.contrast},
-            {"brightness", graphics.lighting.brightness}
+            {"brightness", graphics.lighting.brightness},
+            {"vertexAO", graphics.lighting.vertexAO},
+            {"vertexAOIntensity", graphics.lighting.vertexAOIntensity},
+            {"hideBakedShadows", graphics.lighting.hideBakedShadows}
         }}
     };
 

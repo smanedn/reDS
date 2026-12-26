@@ -6,7 +6,7 @@
   "description": "Unified widescreen view with smoothed village models, 3D foliage billboards, MXAO, warm sun shadows, and soft rim lighting.",
   "enabled": true,
   "display": {
-    "layout": 0,
+    "layout": 1,
     "widescreen3D": true,
     "expandBoxTest": true,
     "main3DScreen": 0,
@@ -18,7 +18,11 @@
     "pipOpacity": 0.92,
     "pipCornerRadius": 14.0,
     "cameraFovScale": 1.05,
-    "cameraZoom": 1.0
+    "cameraZoom": 1.0,
+    "joinScreensWidescreen": true,
+    "joinSeamGap": 0.05,
+    "joinTopWeight": 0.38,
+    "joinBlendSeam": true
   },
   "lighting": {
     "aoMode": 2,
@@ -39,6 +43,9 @@
     "bloomEnabled": true,
     "bloomIntensity": 0.22,
     "saturation": 1.10,
-    "contrast": 1.03
+    "contrast": 1.03,
+    "vertexAO": true,
+    "vertexAOIntensity": 0.65,
+    "hideBakedShadows": true
   }
 }

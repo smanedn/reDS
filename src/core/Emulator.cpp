@@ -125,8 +125,8 @@ Emulator::Emulator(AppConfig& config,
                    ClipRecorder& clips)
     : config_(config), assets_(assets), packs_(packs), clips_(clips)
 {
-    // 48kHz stereo ring buffer (~200ms)
-    audioRing_.resize(48000 * 2 / 5, 0);
+    // 48kHz stereo ring buffer (16384 stereo frames = ~341ms)
+    audioRing_.resize(16384 * 2, 0);
 
     SetPlatformSaveCallback([this](const uint8_t* data, uint32_t len, uint32_t, uint32_t) {
         SaveBatteryToDisk(data, len);
@@ -159,7 +159,7 @@ bool Emulator::InitializeAudio()
     desired.freq = 48000;
     desired.format = AUDIO_S16SYS;
     desired.channels = 2;
-    desired.samples = 1024;
+    desired.samples = 512;
     desired.callback = &Emulator::SDLAudioCallback;
     desired.userdata = this;
 
@@ -167,6 +167,7 @@ bool Emulator::InitializeAudio()
     audioDevice_ = SDL_OpenAudioDevice(nullptr, 0, &desired, &obtained, 0);
     if (audioDevice_ != 0)
     {
+        obtainedSampleRate_ = (obtained.freq > 0) ? static_cast<double>(obtained.freq) : 48000.0;
         SDL_PauseAudioDevice(audioDevice_, 0);
         return true;
     }
@@ -203,21 +204,103 @@ void Emulator::SDLAudioCallback(void* userdata, uint8_t* stream, int len)
 void Emulator::FillAudioStream(int16_t* out, int stereoSamples)
 {
     std::lock_guard<std::mutex> lock(audioMutex_);
-    bool silence = config_.sound.muted || sessionMuted_.load() || audioPaused_.load();
+    bool paused = audioPaused_.load();
+    bool silence = config_.sound.muted || sessionMuted_.load() || paused;
     float vol = silence ? 0.0f : std::clamp(config_.sound.masterVolume, 0.0f, 1.5f);
     size_t ringSize = audioRing_.size();
 
+    if (paused)
+    {
+        audioPrimed_ = false;
+        audioFracPos_ = 0.0;
+        audioResampRate_ = 1.0;
+        for (int i = 0; i < stereoSamples; ++i)
+        {
+            audioLastL_ *= 0.96f;
+            audioLastR_ *= 0.96f;
+            out[i * 2 + 0] = 0;
+            out[i * 2 + 1] = 0;
+        }
+        return;
+    }
+
+    size_t availStereo = audioCount_ / 2;
+    if (!audioPrimed_)
+    {
+        // Cold-start priming: buffer ~33ms before starting playback to eliminate startup crackle
+        if (availStereo >= 1600)
+        {
+            audioPrimed_ = true;
+            audioFadeInSamples_ = 128;
+        }
+        else
+        {
+            for (int i = 0; i < stereoSamples; ++i)
+            {
+                audioLastL_ *= 0.992f;
+                audioLastR_ *= 0.992f;
+                int32_t sl = static_cast<int32_t>(audioLastL_ * vol);
+                int32_t sr = static_cast<int32_t>(audioLastR_ * vol);
+                out[i * 2 + 0] = static_cast<int16_t>(std::clamp(sl, -32768, 32767));
+                out[i * 2 + 1] = static_cast<int16_t>(std::clamp(sr, -32768, 32767));
+            }
+            return;
+        }
+    }
+
+    // Dynamic Rate Control (DRC): smoothly tracks target ~60ms watermark so 59.826Hz DS vs 60Hz host
+    // NEVER causes ring buffer underruns or overruns (clicks/pops/crackling!)
+    constexpr double kTargetStereo = 2880.0;
+    double err = std::clamp((static_cast<double>(availStereo) - kTargetStereo) / kTargetStereo, -1.0, 1.0);
+    double targetRate = 1.0 + 0.009 * err;
+    audioResampRate_ = audioResampRate_ * 0.98 + targetRate * 0.02;
+
     for (int i = 0; i < stereoSamples; ++i)
     {
-        int16_t l = 0, r = 0;
-        if (!audioPaused_.load() && audioCount_ >= 2)
+        float l = 0.0f, r = 0.0f;
+        if (audioCount_ >= 4)
         {
-            l = audioRing_[audioReadPos_];
-            audioReadPos_ = (audioReadPos_ + 1) % ringSize;
-            r = audioRing_[audioReadPos_];
-            audioReadPos_ = (audioReadPos_ + 1) % ringSize;
-            audioCount_ -= 2;
+            size_t nextPos = (audioReadPos_ + 2) % ringSize;
+            float l0 = static_cast<float>(audioRing_[audioReadPos_ + 0]);
+            float r0 = static_cast<float>(audioRing_[audioReadPos_ + 1]);
+            float l1 = static_cast<float>(audioRing_[nextPos + 0]);
+            float r1 = static_cast<float>(audioRing_[nextPos + 1]);
+            float frac = static_cast<float>(audioFracPos_);
+            l = l0 + (l1 - l0) * frac;
+            r = r0 + (r1 - r0) * frac;
+
+            if (audioFadeInSamples_ > 0)
+            {
+                float gain = static_cast<float>(128 - audioFadeInSamples_) / 128.0f;
+                l *= gain;
+                r *= gain;
+                --audioFadeInSamples_;
+            }
+
+            audioLastL_ = l;
+            audioLastR_ = r;
+
+            audioFracPos_ += audioResampRate_;
+            int step = static_cast<int>(audioFracPos_);
+            if (step > 0)
+            {
+                int maxStep = static_cast<int>(audioCount_ / 2) - 1;
+                if (step > maxStep) step = std::max(0, maxStep);
+                audioFracPos_ -= static_cast<double>(step);
+                audioReadPos_ = (audioReadPos_ + static_cast<size_t>(step) * 2) % ringSize;
+                audioCount_ -= static_cast<size_t>(step) * 2;
+            }
         }
+        else
+        {
+            // Soft exponential decay on extreme underrun — zero harsh pop!
+            audioLastL_ *= 0.992f;
+            audioLastR_ *= 0.992f;
+            l = audioLastL_;
+            r = audioLastR_;
+            audioPrimed_ = false;
+        }
+
         int32_t sl = static_cast<int32_t>(l * vol);
         int32_t sr = static_cast<int32_t>(r * vol);
         out[i * 2 + 0] = static_cast<int16_t>(std::clamp(sl, -32768, 32767));
@@ -231,35 +314,40 @@ void Emulator::ClearAudioBuffer()
     audioReadPos_ = 0;
     audioWritePos_ = 0;
     audioCount_ = 0;
+    audioFracPos_ = 0.0;
+    audioResampRate_ = 1.0;
+    audioPrimed_ = false;
+    audioFadeInSamples_ = 0;
+    audioLastL_ = 0.0f;
+    audioLastR_ = 0.0f;
 }
 
 void Emulator::DrainSPUToRingBuffer()
 {
     if (!nds_) return;
-    int avail = nds_->SPU.GetOutputSize();
-    if (avail <= 0) return;
-
     int16_t temp[4096];
-    int toRead = std::min(avail, 2048);
-    int got = nds_->SPU.ReadOutput(temp, toRead);
-    if (got <= 0) return;
 
-    std::lock_guard<std::mutex> lock(audioMutex_);
-    size_t ringSize = audioRing_.size();
-    for (int i = 0; i < got * 2; ++i)
+    while (nds_->SPU.GetOutputSize() > 0)
     {
-        if (audioCount_ < ringSize)
+        int avail = nds_->SPU.GetOutputSize();
+        int toRead = std::min(avail, 2048);
+        int got = nds_->SPU.ReadOutput(temp, toRead);
+        if (got <= 0) break;
+
+        std::lock_guard<std::mutex> lock(audioMutex_);
+        size_t ringSize = audioRing_.size();
+        for (int i = 0; i < got; ++i)
         {
-            audioRing_[audioWritePos_] = temp[i];
-            audioWritePos_ = (audioWritePos_ + 1) % ringSize;
-            ++audioCount_;
-        }
-        else
-        {
-            // Drop oldest if fast-forwarding
-            audioReadPos_ = (audioReadPos_ + 1) % ringSize;
-            audioRing_[audioWritePos_] = temp[i];
-            audioWritePos_ = (audioWritePos_ + 1) % ringSize;
+            if (audioCount_ + 2 > ringSize)
+            {
+                // Always drop a FULL stereo frame (2 samples) so L/R channels NEVER swap!
+                audioReadPos_ = (audioReadPos_ + 2) % ringSize;
+                audioCount_ -= 2;
+            }
+            audioRing_[audioWritePos_ + 0] = temp[i * 2 + 0];
+            audioRing_[audioWritePos_ + 1] = temp[i * 2 + 1];
+            audioWritePos_ = (audioWritePos_ + 2) % ringSize;
+            audioCount_ += 2;
         }
     }
 }
@@ -305,13 +393,21 @@ bool Emulator::LoadROM(const std::string& romPath)
     if (!cart)
         return false;
 
-    // Extract title & 4-char game code
+    // Extract title, 4-char game code, maker code, revision & size
     const auto& hdr = cart->GetHeader();
     currentGameCode_ = std::string(hdr.GameCode, 4);
     for (char& c : currentGameCode_)
     {
         if (!std::isalnum(static_cast<unsigned char>(c))) c = '_';
     }
+    currentMakerCode_.assign(hdr.MakerCode, 2);
+    for (char& c : currentMakerCode_)
+    {
+        if (!std::isalnum(static_cast<unsigned char>(c))) c = '0';
+    }
+    currentRomRevision_ = hdr.ROMVersion;
+    currentUnitCode_ = hdr.UnitCode;
+    currentRomSize_ = romData.size();
     currentGameTitle_.assign(hdr.GameTitle, strnlen(hdr.GameTitle, 12));
     if (currentGameTitle_.empty())
         currentGameTitle_ = std::filesystem::u8path(romPath).stem().string();
@@ -320,7 +416,7 @@ bool Emulator::LoadROM(const std::string& romPath)
 
     // Build NDSArgs (supports FreeBIOS direct boot AND optional external BIOS/firmware)
     melonDS::NDSArgs args{};
-    args.OutputSampleRate = 48000.0;
+    args.OutputSampleRate = obtainedSampleRate_;
     args.Interpolation = static_cast<melonDS::AudioInterpolation>(std::clamp(config_.sound.interpolation, 0, 4));
 
     if (!config_.bios9Path.empty())
@@ -391,7 +487,41 @@ void Emulator::UnloadROM()
     currentRomPath_.clear();
     currentGameCode_.clear();
     currentGameTitle_.clear();
+    currentMakerCode_.clear();
+    currentRomRevision_ = 0;
+    currentUnitCode_ = 0;
+    currentRomSize_ = 0;
     cheats_.clear();
+}
+
+bool Emulator::ImportBatterySave(const std::string& savPath)
+{
+    if (savPath.empty() || currentRomPath_.empty()) return false;
+    auto bytes = ReadWholeFile(savPath);
+    if (bytes.empty()) return false;
+
+    // Strip DeSmuME .dsv trailing footer if present
+    static constexpr const char kDsvFooter[] = "|-DESMUME SAVE FILE-|";
+    constexpr size_t kFooterMarkerLen = 21;
+    if (bytes.size() > 122)
+    {
+        const uint8_t* tail = bytes.data() + bytes.size() - kFooterMarkerLen;
+        if (std::memcmp(tail, kDsvFooter, kFooterMarkerLen) == 0 && bytes.size() > 122)
+        {
+            // Find start of DeSmuME footer (last occurrence of "|<--Snip above here")
+            const char* snip = "|<--Snip above here";
+            std::string_view sv(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            size_t pos = sv.rfind(snip);
+            if (pos != std::string_view::npos && pos > 0)
+                bytes.resize(pos);
+        }
+    }
+
+    std::string dest = GetSaveFilePath();
+    if (!WriteWholeFile(dest, bytes.data(), bytes.size())) return false;
+
+    std::string reloadPath = currentRomPath_;
+    return LoadROM(reloadPath);
 }
 
 void Emulator::Reset()

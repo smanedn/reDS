@@ -107,6 +107,7 @@ add_executable(reDS
     src/core/ClipRecorder.cpp
     src/renderer/RemasterShaders.cpp
     src/renderer/ProceduralMeshes.cpp
+    src/renderer/ObjectTracker.cpp
     src/renderer/RemasterRenderer3D.cpp
     src/renderer/DisplayCompositor.cpp
     src/ui/Theme.cpp

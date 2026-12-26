@@ -57,6 +57,12 @@ struct DisplaySettings
 
     float cameraFovScale = 1.0f;
     float cameraZoom = 1.0f;
+
+    // Profile Scene Joiner: stitch Top + Bottom into ONE panoramic widescreen 16:9 scene
+    bool joinScreensWidescreen = false;
+    float joinSeamGap = 0.04f;
+    float joinTopWeight = 0.42f;
+    bool joinBlendSeam = true;
 };
 
 struct LightingSettings
@@ -89,6 +95,11 @@ struct LightingSettings
     float saturation = 1.08f;
     float contrast = 1.04f;
     float brightness = 1.0f;
+
+    // Temporally stable per-vertex ambient occlusion & base-game blob shadow suppression
+    bool vertexAO = true;
+    float vertexAOIntensity = 0.65f;
+    bool hideBakedShadows = true;
 };
 
 struct GraphicsSettings
@@ -97,6 +108,7 @@ struct GraphicsSettings
     TexFilterMode texFilter = TexFilterMode::xBRZ;
     bool anisotropicFiltering = true;
     bool frameInterpolation60 = true;
+    bool objectTracking = true;
     bool vsync = true;
     bool showFpsOverlay = false;
     bool useEnhancedRenderer = true; // Toggle between reDS Remaster Renderer & raw DS preview

@@ -25,70 +25,32 @@ struct ThemePalette
     bool isDark = false;
 };
 
-enum class KojiIcon : int
-{
-    Games = 0,
-    States,
-    Clips,
-    Display,
-    Graphics,
-    Sound,
-    SoundMuted,
-    Controls,
-    Cheats,
-    Packs,
-    Assets,
-    Home,
-    Settings,
-    Screenshot,
-    Record,
-    Moon,
-    Sun,
-    Power,
-    Search,
-    Lighting,
-    Play,
-    Folder
-};
-
 void ApplyTheme(bool darkMode);
 const ThemePalette& Palette();
 
-// Koji animated focus cursor palette (0=Koji Gradient, 1=3DS Blue, 2=Sunset, 3=Mint)
+// Retained for config compatibility
 void SetCursorPalette(int index);
 int GetCursorPalette();
 
-// Load crisp Windows system Segoe UI / Arial fonts (Regular, Bold, Heading, Title, Small)
+// Load crisp Windows system Segoe UI fonts (Regular, Bold, Heading, Title, Bold Italic Title, Small)
 struct Fonts
 {
     ImFont* regular = nullptr;
     ImFont* bold = nullptr;
     ImFont* heading = nullptr;
     ImFont* title = nullptr;
+    ImFont* titleItalic = nullptr;
     ImFont* small = nullptr;
 };
 Fonts& LoadAppFonts(ImGuiIO& io);
 const Fonts& GetFonts();
 
-// Koji Frontend procedural drawlist primitives
-void DrawKojiBackgroundPattern(ImDrawList* dl, ImVec2 min, ImVec2 max, bool darkMode);
-void DrawKojiGradientBorder(ImDrawList* dl, ImVec2 min, ImVec2 max, float rounding,
-                            float thickness, float timeSec, bool withGlow = true);
-void DrawKojiShadowCard(ImDrawList* dl, ImVec2 min, ImVec2 max, float rounding,
-                        ImU32 fillCol, bool darkMode, bool gradientHighlight = false);
-void DrawKojiBrokenAccentBorder(ImDrawList* dl, ImVec2 min, ImVec2 max,
-                                float rounding, float thickness);
-void DrawKojiIcon(ImDrawList* dl, KojiIcon icon, ImVec2 center, float size,
-                  bool stickerOutline = true);
-void DrawKojiLogoBlocks(ImDrawList* dl, ImVec2 pos, float tileSize);
-void DrawKojiActionHint(ImDrawList* dl, ImVec2 pos, const char* keyText, ImU32 badgeCol,
-                        const char* label, ImU32 labelCol);
+// Clean Apple/reDS UI primitives (matching reference screenshot)
+void DrawPerforatedRibbon(ImDrawList* dl, ImVec2 min, ImVec2 max, bool darkMode);
+void DrawTabLineIcon(ImDrawList* dl, int tabIdx, ImVec2 center, float size, ImU32 col);
+void DrawSoftCardShadow(ImDrawList* dl, ImVec2 min, ImVec2 max, float rounding, bool darkMode, bool strong = false);
 
-// Koji horizontal slider (pastel sky-blue track + vertical white pill thumb)
-bool KojiSliderFloat(const char* id, float* v, float minV, float maxV,
-                     float width, float height = 26.0f);
-
-// Custom Koji-styled reDS Widgets
+// Custom Apple/reDS Widgets
 bool ToggleSwitch(const char* id, bool* v);
 bool SettingToggleRow(const char* title, const char* subtitle, bool* v);
 bool SegmentedControl(const char* id, int* current, const char* const* labels, int count);
