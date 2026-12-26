@@ -47,6 +47,7 @@ public:
     int GetInternalHeight() const { return height3D_; }
     bool Has3DGeometry() const { return lastHad3DGeometry_; }
     bool LastMainIsTop() const { return lastMainIsTop_; }
+    bool IsSubScreenBlank() const { return subScreenBlank_; }
 
     // Free Camera control (used by Photo Mode & Clips Replay Studio)
     FreeCameraState& FreeCamera() { return freeCam_; }
@@ -88,6 +89,7 @@ private:
         bool wireframe = false;
         bool depthEqual = false;
         bool transDepthWrite = false;
+        bool isDistant = false;
         uint8_t polyID = 0;
         glm::mat4 projMatrix{1.0f};
     };
@@ -185,6 +187,8 @@ private:
 
     bool lastHad3DGeometry_ = false;
     bool lastMainIsTop_ = true;
+    bool subScreenBlank_ = false;
+    int subBlankStreak_ = 0;
     uint32_t recent3DTopMask_ = 0xFFFFFFFFu;
     uint32_t lastPolyCount_ = 0;
     uint32_t lastBillboardCount_ = 0;

@@ -220,7 +220,8 @@ void DisplayCompositor::RenderViewport(const RemasterRenderer3D& renderer,
         mainRect_ = FitAspect(areaX, areaY, areaW, areaH, mainAspect);
         DrawCard(mainTex, mainRect_, windowH, fullUV, 0.0f, 1.0f, 0.0f, glm::vec4(0.0f));
 
-        if (disp.showPiP && !(renderer.FreeCamera().enabled && renderer.FreeCamera().hideHUD))
+        if (disp.showPiP && !renderer.IsSubScreenBlank() &&
+            !(renderer.FreeCamera().enabled && renderer.FreeCamera().hideHUD))
         {
             float cropW = std::max(0.1f, disp.pipCropMaxX - disp.pipCropMinX);
             float cropH = std::max(0.1f, disp.pipCropMaxY - disp.pipCropMinY);

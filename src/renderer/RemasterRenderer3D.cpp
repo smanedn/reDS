@@ -494,8 +494,12 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     }
 
     // Track 3D scene bounds in view space for tight shadow frustum fitting!
+    // Exclude very distant skybox/horizon polygons (> 28 units) so skyboxes never inflate
+    // shadowRadius or cast/receive shadows across the clouds!
     glm::vec3 sceneMin(1e6f), sceneMax(-1e6f);
     bool hasShadowBounds = false;
+    glm::vec3 fallbackMin(1e6f), fallbackMax(-1e6f);
+    bool hasFallbackBounds = false;
 
     // Track custom model replacement groups so each replaced mesh group renders once at its group centroid
     std::unordered_set<uint64_t> replacedGroupsEmitted;
@@ -541,17 +545,39 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
         assets_.RecordMeshGroup(poly.meshGroupHash, texHash);
 
-        // Update shadow bounds for perspective geometry
+        // Update shadow bounds for near/mid perspective geometry (exclude distant skybox domes!)
+        bool polyIsDistant = false;
         if (poly.isPerspective)
         {
+            float polyMinAbsZ = 1e6f;
+            glm::vec3 pMin(1e6f), pMax(-1e6f);
+            for (uint32_t i = 0; i < poly.numVerts; ++i)
+            {
+                const glm::vec3& p = poly.verts[i].viewPos;
+                if (std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z))
+                {
+                    polyMinAbsZ = std::min(polyMinAbsZ, std::fabs(p.z));
+                    pMin = glm::min(pMin, p);
+                    pMax = glm::max(pMax, p);
+                }
+            }
+            float polyDiag = glm::length(pMax - pMin);
+            polyIsDistant = (polyMinAbsZ > 26.0f) || (polyMinAbsZ > 16.0f && polyDiag > 18.0f);
+
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
                 const glm::vec3& p = poly.verts[i].viewPos;
                 if (std::isfinite(p.x) && std::fabs(p.z) < 120.0f)
                 {
-                    sceneMin = glm::min(sceneMin, p);
-                    sceneMax = glm::max(sceneMax, p);
-                    hasShadowBounds = true;
+                    fallbackMin = glm::min(fallbackMin, p);
+                    fallbackMax = glm::max(fallbackMax, p);
+                    hasFallbackBounds = true;
+                    if (!polyIsDistant && !poly.translucent && std::fabs(p.z) < 28.0f)
+                    {
+                        sceneMin = glm::min(sceneMin, p);
+                        sceneMax = glm::max(sceneMax, p);
+                        hasShadowBounds = true;
+                    }
                 }
             }
         }
@@ -642,22 +668,52 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         float invW = (texFmt != 0 && dsW > 0) ? (1.0f / static_cast<float>(dsW)) : 1.0f;
         float invH = (texFmt != 0 && dsH > 0) ? (1.0f / static_cast<float>(dsH)) : 1.0f;
 
+        // Whole-polygon coherence validation for 30fps -> 60fps subframe interpolation:
+        // All-or-nothing per polygon with strict UV, material, displacement, and edge-length checks
+        // so shifted/reordered character meshes NEVER explode into detached floating triangles!
+        bool interpPoly = false;
+        if (doInterp)
+        {
+            const auto& prevPoly = prevFrame.polygons[pi];
+            if (prevPoly.numVerts == poly.numVerts &&
+                prevPoly.meshGroupHash == poly.meshGroupHash &&
+                prevPoly.texParam == poly.texParam &&
+                prevPoly.texPalette == poly.texPalette &&
+                prevPoly.attr == poly.attr &&
+                prevPoly.isPerspective == poly.isPerspective)
+            {
+                interpPoly = true;
+                for (uint32_t k = 0; k < poly.numVerts; ++k)
+                {
+                    const auto& sv = poly.verts[k];
+                    const auto& pv = prevPoly.verts[k];
+                    if (glm::length(sv.texCoord - pv.texCoord) > 0.25f ||
+                        glm::length(sv.viewPos - pv.viewPos) > 0.45f)
+                    {
+                        interpPoly = false;
+                        break;
+                    }
+                    uint32_t kn = (k + 1) % poly.numVerts;
+                    float curEdge = glm::length(poly.verts[kn].viewPos - sv.viewPos);
+                    float prevEdge = glm::length(prevPoly.verts[kn].viewPos - pv.viewPos);
+                    if (curEdge > 1e-4f && prevEdge > 1e-4f)
+                    {
+                        float ratio = curEdge / prevEdge;
+                        if (ratio < 0.80f || ratio > 1.25f)
+                        {
+                            interpPoly = false;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
         auto makeGPUVert = [&](uint32_t idx) -> MeshVertexGPU {
             const auto& sv = poly.verts[idx];
             MeshVertexGPU mv{};
-            mv.pos = sv.viewPos;
+            mv.pos = interpPoly ? glm::mix(prevFrame.polygons[pi].verts[idx].viewPos, sv.viewPos, 0.5f) : sv.viewPos;
             mv.normal = sv.viewNormal;
-
-            // Optional 30fps -> 60fps vertex interpolation
-            if (doInterp && idx < prevFrame.polygons[pi].numVerts &&
-                prevFrame.polygons[pi].meshGroupHash == poly.meshGroupHash)
-            {
-                const auto& pv = prevFrame.polygons[pi].verts[idx];
-                if (glm::length(sv.viewPos - pv.viewPos) < 1.5f)
-                {
-                    mv.pos = glm::mix(pv.viewPos, sv.viewPos, 0.5f);
-                }
-            }
 
             if (config_.graphics.useEnhancedRenderer && lightCfg.smoothedModels &&
                 poly.isPerspective && !poly.translucent)
@@ -695,6 +751,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         batch.wireframe = poly.wireframe;
         batch.depthEqual = poly.depthEqual;
         batch.transDepthWrite = poly.transDepthWrite;
+        batch.isDistant = polyIsDistant;
         batch.polyID = poly.polyID;
         batch.projMatrix = poly.projMatrix;
 
@@ -733,6 +790,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 prev.wireframe == batch.wireframe &&
                 prev.depthEqual == batch.depthEqual &&
                 prev.transDepthWrite == batch.transDepthWrite &&
+                prev.isDistant == batch.isDistant &&
                 prev.polyID == batch.polyID &&
                 prev.firstVertex + prev.vertexCount == batch.firstVertex &&
                 std::memcmp(glm::value_ptr(prev.projMatrix), glm::value_ptr(batch.projMatrix), sizeof(glm::mat4)) == 0)
@@ -759,16 +817,23 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
     SaveGLStateAndResetFor3D();
 
-    // Compute Sun Light View-Projection matrix fitted tightly to scene bounds
+    // Compute Sun Light View-Projection matrix fitted tightly to near/mid scene bounds
+    if (!hasShadowBounds && hasFallbackBounds)
+    {
+        sceneMin = fallbackMin;
+        sceneMax = fallbackMax;
+        hasShadowBounds = true;
+    }
     glm::vec3 sunDir = ComputeSunDirection();
     glm::mat4 lightVP(1.0f);
+    glm::vec3 shadowCenter(0.0f);
     float shadowRadius = 10.0f;
     if (hasShadowBounds)
     {
-        glm::vec3 center = 0.5f * (sceneMin + sceneMax);
-        shadowRadius = std::clamp(glm::length(sceneMax - sceneMin) * 0.55f, 3.0f, 32.0f);
+        shadowCenter = 0.5f * (sceneMin + sceneMax);
+        shadowRadius = std::clamp(glm::length(sceneMax - sceneMin) * 0.52f, 3.0f, 24.0f);
         glm::vec3 up = (std::fabs(sunDir.y) > 0.95f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-        glm::mat4 lightView = glm::lookAt(center + sunDir * shadowRadius * 1.8f, center, up);
+        glm::mat4 lightView = glm::lookAt(shadowCenter + sunDir * shadowRadius * 1.8f, shadowCenter, up);
         glm::mat4 lightProj = glm::ortho(-shadowRadius, shadowRadius, -shadowRadius, shadowRadius, 0.1f, shadowRadius * 4.2f);
         lightVP = lightProj * lightView;
     }
@@ -801,7 +866,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(identity));
         for (const auto& b : opaqueBatches_)
         {
-            if (!b.isPerspective) continue;
+            if (!b.isPerspective || b.isDistant) continue;
             glUniform1i(locHasTex, b.texId != 0 ? 1 : 0);
             if (b.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, b.texId); }
             glDrawArrays(GL_TRIANGLES, b.firstVertex, b.vertexCount);
@@ -890,10 +955,20 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
         for (const auto& b : list)
         {
-            bool batchTess = useTess && b.isPerspective && !b.wireframe;
+            bool batchTess = useTess && b.isPerspective && !b.wireframe && !b.depthEqual;
             GLuint prog = batchTess ? tessProg : stdProg;
             glUseProgram(prog);
-            glDepthFunc(b.depthEqual ? GL_EQUAL : GL_LEQUAL);
+            if (b.depthEqual)
+            {
+                glEnable(GL_POLYGON_OFFSET_FILL);
+                glPolygonOffset(-1.5f, -4.0f);
+                glDepthFunc(GL_LEQUAL);
+            }
+            else
+            {
+                glDisable(GL_POLYGON_OFFSET_FILL);
+                glDepthFunc(GL_LEQUAL);
+            }
 
             glm::mat4 proj = AdjustProjectionForWidescreen(b.projMatrix, b.isPerspective);
             glm::mat4 cd = b.isPerspective ? camDelta : identity;
@@ -939,6 +1014,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
             if (b.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
+        glDisable(GL_POLYGON_OFFSET_FILL);
         glDepthFunc(GL_LEQUAL);
     };
 
@@ -1078,6 +1154,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glUniform1f(glGetUniformLocation(lp, "uShadowIntensity"), lightCfg.shadowIntensity);
     glUniform1f(glGetUniformLocation(lp, "uShadowBias"), lightCfg.shadowBias);
     glUniform1f(glGetUniformLocation(lp, "uShadowRadius"), shadowRadius);
+    glUniform3fv(glGetUniformLocation(lp, "uShadowCenter"), 1, glm::value_ptr(shadowCenter));
 
     glUniform1i(glGetUniformLocation(lp, "uRimLight"), (enhanced && lightCfg.rimLight) ? 1 : 0);
     glUniform1f(glGetUniformLocation(lp, "uRimIntensity"), lightCfg.rimIntensity);
@@ -1139,9 +1216,16 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glUniform1f(glGetUniformLocation(tp, "uContrast"), enhanced ? lightCfg.contrast : 1.0f);
         glUniform1f(glGetUniformLocation(tp, "uBrightness"), enhanced ? lightCfg.brightness : 1.0f);
 
+        glEnable(GL_POLYGON_OFFSET_FILL);
         for (const auto& b : transBatches_)
         {
-            glDepthFunc(b.depthEqual ? GL_EQUAL : GL_LEQUAL);
+            // Push coplanar translucent decals & character drop shadows slightly in front of ground depth
+            // (replaces DS W-buffer +/-0xFF tolerance and prevents horizontal Z-fighting stripes!)
+            glDepthFunc(GL_LEQUAL);
+            if (b.depthEqual)
+                glPolygonOffset(-2.5f, -12.0f);
+            else
+                glPolygonOffset(-2.0f, -8.0f);
             glDepthMask(b.transDepthWrite ? GL_TRUE : GL_FALSE);
             glStencilFunc(GL_NOTEQUAL, static_cast<GLint>(b.polyID), 0xFF);
 
@@ -1167,6 +1251,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             if (b.wireframe) glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
         }
 
+        glDisable(GL_POLYGON_OFFSET_FILL);
         glDisable(GL_STENCIL_TEST);
         glDisable(GL_BLEND);
         glDisable(GL_DEPTH_TEST);
@@ -1209,6 +1294,56 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     else if (config_.display.main3DScreen == 2) mainIsTop = false;
     if (config_.display.swapScreens) mainIsTop = !mainIsTop;
     lastMainIsTop_ = mainIsTop;
+
+    // Detect completely blank/black secondary screen (e.g. cutscenes where top screen is turned off
+    // or solid black) so DisplayCompositor auto-hides the empty PiP card instead of covering "Skip >>"!
+    {
+        int subScr = mainIsTop ? 1 : 0;
+        bool subHasContent = isDual3D;
+        if (!subHasContent)
+        {
+            const melonDS::u32* fb = gpu.Framebuffer[bufIdx][subScr].get();
+            constexpr int stride = 256 * 3 + 1;
+            for (int y = 4; y < 192 && !subHasContent; y += 4)
+            {
+                const melonDS::u32* row = fb + y * stride;
+                uint32_t mb = row[256 * 3];
+                uint32_t dispMode = (mb >> 16) & 0x3u;
+                uint32_t bmode = (mb >> 14) & 0x3u;
+                uint32_t evy = std::min<uint32_t>(mb & 0x1Fu, 16u);
+                if (dispMode == 0 || (bmode == 2 && evy >= 16u))
+                    continue;
+                if (bmode == 1 && evy >= 1u)
+                {
+                    subHasContent = true;
+                    break;
+                }
+                for (int x = 4; x < 256; x += 4)
+                {
+                    uint32_t px = row[x];
+                    if ((px & 0x3Fu) > 1u || ((px >> 8) & 0x3Fu) > 1u || ((px >> 16) & 0x3Fu) > 1u)
+                    {
+                        subHasContent = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (subHasContent)
+        {
+            subBlankStreak_ = 0;
+            subScreenBlank_ = false;
+        }
+        else if (useFrontBuffer)
+        {
+            subScreenBlank_ = true;
+        }
+        else
+        {
+            if (++subBlankStreak_ >= 3)
+                subScreenBlank_ = true;
+        }
+    }
 
     float targetAspect = config_.display.widescreen3D
         ? (config_.display.autoWindowAspect ? windowAspect_ : config_.display.aspectRatio)

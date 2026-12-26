@@ -437,11 +437,13 @@ uint32_t AssetManager::ResolveDSTexture(const melonDS::GPU& gpu,
     if (!DecodeDSTextureRGBA(gpu, texParam, texPalette, rgba, outW, outH))
         return 0;
 
-    // Classify whether this sprite is a genuine alpha-cutout green foliage billboard (bush/grass/tree)
-    // so opaque paintings, signs, doors, and props are NEVER mistakenly turned into 3D bushes!
+    // Classify whether this sprite is a genuine opaque alpha-cutout green foliage billboard (bush/grass/tree)
+    // so opaque paintings, signs, doors, AND translucent golden glow/mist particles are NEVER replaced!
+    if (fmt == 2 || fmt == 3 || fmt == 4 || fmt == 5 || fmt == 7)
     {
         int totalPx = outW * outH;
         int transPx = 0;
+        int semiPx = 0;
         int opaquePx = 0;
         int foliagePx = 0;
         for (int i = 0; i < totalPx; ++i)
@@ -450,24 +452,34 @@ uint32_t AssetManager::ResolveDSTexture(const melonDS::GPU& gpu,
             uint8_t g = rgba[i * 4 + 1];
             uint8_t b = rgba[i * 4 + 2];
             uint8_t a = rgba[i * 4 + 3];
-            if (a < 32)
+            if (a < 16)
             {
                 ++transPx;
+            }
+            else if (a < 240)
+            {
+                ++semiPx;
             }
             else
             {
                 ++opaquePx;
-                if (g >= 48 && g > b + 12 && (static_cast<int>(g) * 10 >= static_cast<int>(r) * 9))
+                // Strictly GREEN foliage (G clearly exceeds BOTH R and B — rejects yellow/gold/white/gray glow!)
+                if (g >= 48 && static_cast<int>(g) > static_cast<int>(r) + 8 &&
+                    static_cast<int>(g) > static_cast<int>(b) + 20)
+                {
                     ++foliagePx;
+                }
             }
         }
-        bool topLeftTrans = (rgba[3] < 32);
-        bool topRightTrans = (rgba[(outW - 1) * 4 + 3] < 32);
+        bool topLeftTrans = (rgba[3] < 16);
+        bool topRightTrans = (rgba[(outW - 1) * 4 + 3] < 16);
         float transFrac = (totalPx > 0) ? (static_cast<float>(transPx) / totalPx) : 0.0f;
+        float semiFrac = (totalPx > 0) ? (static_cast<float>(semiPx) / totalPx) : 0.0f;
         float foliageFrac = (opaquePx > 0) ? (static_cast<float>(foliagePx) / opaquePx) : 0.0f;
         info.isFoliageCutout = (topLeftTrans && topRightTrans &&
+                                semiFrac < 0.05f &&
                                 transFrac >= 0.14f && transFrac <= 0.85f &&
-                                foliageFrac >= 0.42f);
+                                foliageFrac >= 0.38f);
     }
 
     info.glTexId = UploadRGBA(rgba.data(), outW, outH, false, anisotropic);

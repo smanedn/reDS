@@ -226,11 +226,12 @@ void GeometryCapture::OnPolygonSubmitted(int numVerts,
     }
 
     // Billboard detection candidate:
-    // A textured 3D perspective quad nearly parallel to the camera XY plane (normal ~ +/-Z),
-    // upright, modest world prop size, and not super close to the camera (actual foliage cutout
-    // verification is performed against the decoded texture in AssetManager so opaque props/paintings
-    // are NEVER mistakenly replaced!).
-    if (poly.isPerspective && numVerts == 4 && texFmt != 0 && !poly.isShadowMask && !poly.isShadow && !poly.wireframe)
+    // Only OPAQUE binary alpha-cutout textured perspective quads nearly parallel to the camera XY plane
+    // (NEVER translucent particles/glows/mist/A3I5/A5I3 textures, and actual green foliage cutout
+    // verification is performed against the decoded texture in AssetManager!).
+    bool isCutoutTexFmt = (texFmt == 2 || texFmt == 3 || texFmt == 4 || texFmt == 5 || texFmt == 7);
+    if (poly.isPerspective && numVerts == 4 && isCutoutTexFmt &&
+        !poly.translucent && !poly.isShadowMask && !poly.isShadow && !poly.wireframe)
     {
         float absNz = std::fabs(faceN.z);
         if (absNz > 0.92f)
