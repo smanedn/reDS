@@ -98,8 +98,18 @@ bool ClipRecorder::StartRecording(Emulator& emu, const std::string& clipsDir, co
     if (!emu.SaveStateToMemory(recordInitState_)) return false;
 
     recordedFrames_.clear();
-    recordName_ = CleanClipName(clipName);
-    recordDir_ = (std::filesystem::u8path(clipsDir) / emu.CurrentGameCode() / recordName_).string();
+    namespace fs = std::filesystem;
+    std::string baseName = CleanClipName(clipName);
+    fs::path root = fs::u8path(clipsDir) / emu.CurrentGameCode();
+    fs::path candidate = root / baseName;
+    std::error_code ec;
+    int suffix = 2;
+    while (fs::exists(candidate, ec))
+    {
+        candidate = root / (baseName + "_" + std::to_string(suffix++));
+    }
+    recordName_ = candidate.filename().string();
+    recordDir_ = candidate.string();
     recording_ = true;
     return true;
 }
@@ -155,6 +165,17 @@ bool ClipRecorder::StopRecording(const std::string& clipsDir, const std::string&
 
     ScanClips(clipsDir, gameCode);
     return true;
+}
+
+bool ClipRecorder::DeleteClip(const ClipInfo& clip, const std::string& clipsDir, const std::string& gameCode)
+{
+    if (clip.clipDir.empty()) return false;
+    if (playing_ && activeClipDir_ == clip.clipDir)
+        StopPlayback();
+    std::error_code ec;
+    std::filesystem::remove_all(std::filesystem::u8path(clip.clipDir), ec);
+    ScanClips(clipsDir, gameCode);
+    return !ec;
 }
 
 bool ClipRecorder::StartPlayback(Emulator& emu, const ClipInfo& clip)
@@ -282,6 +303,7 @@ bool ClipRecorder::SeekToFrame(Emulator& emu, uint32_t targetFrame)
     }
 
     playbackPaused_ = wasPaused;
+    emu.ClearAudioBuffer();
     return true;
 }
 

@@ -179,6 +179,13 @@ void DisplayCompositor::RenderViewport(const RemasterRenderer3D& renderer,
         : (4.0f / 3.0f);
     mainAspect = std::clamp(mainAspect, 1.0f, 3.0f);
 
+    bool mainIsWidescreen3D = disp.widescreen3D && renderer.Has3DGeometry() &&
+                              (disp.layout == ScreenLayoutMode::WidescreenSingleWithPiP ||
+                               disp.layout == ScreenLayoutMode::DualSideBySide ||
+                               disp.layout == ScreenLayoutMode::HybridLargeMain);
+    lastWidescreen3D_ = mainIsWidescreen3D;
+    lastAspectScale_ = mainIsWidescreen3D ? std::max(1.0f, mainAspect / (4.0f / 3.0f)) : 1.0f;
+
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_SCISSOR_TEST);
@@ -308,9 +315,15 @@ bool DisplayCompositor::MapMouseToTouch(float mouseX, float mouseY, const AppCon
     float nx = (mouseX - touchRect->x) / touchRect->w;
     float ny = (mouseY - touchRect->y) / touchRect->h;
 
-    if (!bottomIsMain_ && config.display.pipCropEnabled &&
-        (config.display.layout == ScreenLayoutMode::WidescreenSingleWithPiP ||
-         config.display.layout == ScreenLayoutMode::HybridLargeMain))
+    if (bottomIsMain_ && lastWidescreen3D_ && lastAspectScale_ > 1.01f)
+    {
+        // Exact inverse of DSCompositeFS centered 4:3 HUD mapping inside 16:9 widescreen 3D!
+        // Clicking any 2D HUD button (Menu, items, dialogue) hits the exact DS pixel; wings clamp cleanly to 0/255.
+        nx = std::clamp((nx - 0.5f) * lastAspectScale_ + 0.5f, 0.0f, 1.0f);
+    }
+    else if (!bottomIsMain_ && config.display.pipCropEnabled &&
+             (config.display.layout == ScreenLayoutMode::WidescreenSingleWithPiP ||
+              config.display.layout == ScreenLayoutMode::HybridLargeMain))
     {
         nx = config.display.pipCropMinX + nx * (config.display.pipCropMaxX - config.display.pipCropMinX);
         ny = config.display.pipCropMinY + ny * (config.display.pipCropMaxY - config.display.pipCropMinY);

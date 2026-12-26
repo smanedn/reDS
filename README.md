@@ -61,6 +61,7 @@ Compiles and runs all OpenGL 4.3 shaders, verifies melonDS 1.1 `Savestate v13.0`
 | `F2` | Toggle Free Camera (`Right-Drag` orbit, `WASD` + `Q/E` fly, `Wheel` zoom) |
 | `F3` | Cycle Display Layout |
 | `P` | Pause / Resume (Lighting & Free Camera update live while paused) |
+| `M` | Toggle Mute / Unmute audio (or pass `--muted` on CLI) |
 | `.` | Step one frame while paused or in Replay Studio |
 | `F5`–`F10` | Load Quick Slot 1–6 |
 | `Shift + F5`–`F10` | Save Quick Slot 1–6 |

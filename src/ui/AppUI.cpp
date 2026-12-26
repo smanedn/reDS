@@ -192,20 +192,61 @@ void AppUI::RenderTopNavBar(int windowW)
         }
 
         // Right-aligned quick action buttons
-        float rightX = static_cast<float>(windowW) - 290.0f;
-        if (rightX > ImGui::GetCursorPosX() + 10.0f)
+        float neededW = emulator_.IsLoaded() ? 450.0f : 254.0f;
+        float rightX = static_cast<float>(windowW) - neededW - 16.0f;
+        if (rightX > ImGui::GetCursorPosX() + 8.0f)
         {
             ImGui::SameLine();
             ImGui::SetCursorPosX(rightX);
             if (emulator_.IsLoaded())
             {
-                if (UI::PillButton("Resume Game", true, ImVec2(126, 34)))
+                bool effMuted = emulator_.IsEffectivelyMuted();
+                if (UI::PillButton(effMuted ? "Muted" : "Sound", false, ImVec2(70, 34)))
+                {
+                    if (emulator_.IsSessionMuted())
+                    {
+                        emulator_.SetSessionMuted(false);
+                        config_.sound.muted = false;
+                    }
+                    else
+                    {
+                        config_.sound.muted = !config_.sound.muted;
+                    }
+                    config_.Save();
+                    NotifyStatus(emulator_.IsEffectivelyMuted() ? "Audio muted" : "Audio unmuted");
+                }
+                ImGui::SameLine(0, 6);
+                if (UI::PillButton("Reset", false, ImVec2(64, 34)))
+                {
+                    emulator_.Reset();
                     menuOpen_ = false;
-                ImGui::SameLine(0, 8);
-                if (UI::PillButton("Lighting Panel", false, ImVec2(130, 34)))
+                    NotifyStatus("Reset " + emulator_.CurrentGameTitle());
+                }
+                ImGui::SameLine(0, 6);
+                if (UI::PillButton("Lighting", false, ImVec2(82, 34)))
                 {
                     menuOpen_ = false;
                     lightingDrawerOpen_ = true;
+                }
+                ImGui::SameLine(0, 6);
+                if (UI::PillButton(config_.darkTheme ? "Light" : "Dark", false, ImVec2(64, 34)))
+                {
+                    config_.darkTheme = !config_.darkTheme;
+                    UI::ApplyTheme(config_.darkTheme);
+                    config_.Save();
+                }
+                ImGui::SameLine(0, 6);
+                if (UI::PillButton("Resume", true, ImVec2(90, 34)))
+                    menuOpen_ = false;
+                ImGui::SameLine(0, 6);
+                if (UI::PillButton("X", false, ImVec2(36, 34)))
+                {
+                    if (config_.saveResumeOnExit) emulator_.SaveQuickSlot(0);
+                    clips_.StopPlayback();
+                    emulator_.UnloadROM();
+                    lightingDrawerOpen_ = false;
+                    activeTab_ = MainTab::Games;
+                    NotifyStatus("Closed game");
                 }
             }
             else
@@ -436,24 +477,28 @@ void AppUI::RenderReplayStudioBar(int windowW, int windowH)
                               ImGui::ColorConvertFloat4ToU32(pal.accent));
         }
 
-        // Bottom controls row: Play/Pause | Add Camera Key (N keys) | Free Cam | Export MP4 | Close
-        if (UI::PillButton(clips_.IsPlaybackPaused() ? "Play" : "Pause", false, ImVec2(88, 30)))
+        // Bottom controls row: Play/Pause | Step | Add Camera Key | Clear Keys | Export MP4 | Close
+        if (UI::PillButton(clips_.IsPlaybackPaused() ? "Play" : "Pause", false, ImVec2(80, 30)))
+        {
+            if (clips_.IsPlaybackPaused() && clips_.CurrentPlaybackFrame() >= clips_.TotalPlaybackFrames())
+                clips_.SeekToFrame(emulator_, 0);
             clips_.SetPlaybackPaused(!clips_.IsPlaybackPaused());
+        }
 
-        ImGui::SameLine(0, 10);
-        if (UI::PillButton("Step (.)", false, ImVec2(82, 30)))
+        ImGui::SameLine(0, 8);
+        if (UI::PillButton("Step (.)", false, ImVec2(78, 30)))
         {
             clips_.SetPlaybackPaused(true);
             emulator_.RequestStepFrame();
         }
 
         ImGui::SameLine();
-        float midX = ImGui::GetWindowWidth() * 0.5f - 110.0f;
+        float midX = ImGui::GetWindowWidth() * 0.5f - 165.0f;
         if (midX > ImGui::GetCursorPosX()) ImGui::SetCursorPosX(midX);
 
         char keyLabel[64];
-        std::snprintf(keyLabel, sizeof(keyLabel), "+ Camera key (%zu keys)", clips_.Keyframes().size());
-        if (UI::PillButton(keyLabel, true, ImVec2(190, 30)))
+        std::snprintf(keyLabel, sizeof(keyLabel), "+ Camera key (%zu)", clips_.Keyframes().size());
+        if (UI::PillButton(keyLabel, true, ImVec2(168, 30)))
         {
             if (auto* r = emulator_.GetRenderer())
             {
@@ -463,10 +508,20 @@ void AppUI::RenderReplayStudioBar(int windowW, int windowH)
             }
         }
 
-        ImGui::SameLine(0, 10);
+        if (!clips_.Keyframes().empty())
+        {
+            ImGui::SameLine(0, 8);
+            if (UI::PillButton("Clear keys", false, ImVec2(92, 30)))
+            {
+                clips_.ClearCameraKeyframes();
+                NotifyStatus("Cleared camera keyframes");
+            }
+        }
+
+        ImGui::SameLine(0, 8);
         if (!clips_.IsExporting())
         {
-            if (UI::PillButton("Export MP4", false, ImVec2(110, 30)))
+            if (UI::PillButton("Export MP4", false, ImVec2(106, 30)))
             {
                 std::string outPath = SaveFileDialog("Export Replay MP4", "MP4 Video (*.mp4)|*.mp4", "mp4");
                 if (!outPath.empty())
@@ -476,7 +531,7 @@ void AppUI::RenderReplayStudioBar(int windowW, int windowH)
                     if (clips_.BeginVideoExport(emulator_, outPath, w, h))
                         NotifyStatus("Exporting replay to MP4...");
                     else
-                        NotifyStatus("Failed to start ffmpeg export");
+                        NotifyStatus("Failed to start ffmpeg export (check ffmpeg in PATH)");
                 }
             }
         }
@@ -619,6 +674,29 @@ void AppUI::RenderTabGames()
         library_.ScanFolders(config_.romFolders, config_.packsDir);
     }
 
+    if (!config_.romFolders.empty())
+    {
+        if (UI::GetFonts().small) ImGui::PushFont(UI::GetFonts().small);
+        ImGui::TextColored(pal.textSecondary, "Folders:");
+        for (size_t fi = 0; fi < config_.romFolders.size(); ++fi)
+        {
+            ImGui::SameLine(0, 8);
+            ImGui::PushID(static_cast<int>(fi));
+            std::string shortFolder = std::filesystem::u8path(config_.romFolders[fi]).filename().string();
+            if (shortFolder.empty()) shortFolder = config_.romFolders[fi];
+            if (UI::PillButton((shortFolder + "  x").c_str(), false, ImVec2(0, 24)))
+            {
+                config_.romFolders.erase(config_.romFolders.begin() + static_cast<ptrdiff_t>(fi));
+                config_.Save();
+                library_.ScanFolders(config_.romFolders, config_.packsDir);
+                ImGui::PopID();
+                break;
+            }
+            ImGui::PopID();
+        }
+        if (UI::GetFonts().small) ImGui::PopFont();
+    }
+
     ImGui::Spacing();
     ImGui::Separator();
     ImGui::Spacing();
@@ -645,14 +723,16 @@ void AppUI::RenderTabGames()
 
     // Responsive rounded card grid!
     float availW = ImGui::GetContentRegionAvail().x;
-    float cardW = 200.0f;
-    float cardH = 220.0f;
+    float cardW = 210.0f;
+    float cardH = 240.0f;
     int cols = std::max(1, static_cast<int>((availW + 14.0f) / (cardW + 14.0f)));
 
     int shown = 0;
     for (const auto& g : games)
     {
-        if (!ContainsCaseInsensitive(g.title, searchBuf_) && !ContainsCaseInsensitive(g.gameCode, searchBuf_))
+        if (!ContainsCaseInsensitive(g.title, searchBuf_) &&
+            !ContainsCaseInsensitive(g.subTitle, searchBuf_) &&
+            !ContainsCaseInsensitive(g.gameCode, searchBuf_))
             continue;
 
         if (shown % cols != 0) ImGui::SameLine(0, 14);
@@ -660,7 +740,7 @@ void AppUI::RenderTabGames()
 
         UI::BeginGlassCard("##GameCard", ImVec2(cardW, cardH));
         // Cover / Icon art centered
-        float artSize = g.hasCustomCover ? 116.0f : 84.0f;
+        float artSize = g.hasCustomCover ? 104.0f : 76.0f;
         ImGui::SetCursorPosX((cardW - artSize) * 0.5f);
         if (g.iconTexId)
         {
@@ -675,13 +755,19 @@ void AppUI::RenderTabGames()
         if (UI::GetFonts().bold) ImGui::PushFont(UI::GetFonts().bold);
         ImGui::TextWrapped("%s", g.title.c_str());
         if (UI::GetFonts().bold) ImGui::PopFont();
+        if (!g.subTitle.empty())
+        {
+            if (UI::GetFonts().small) ImGui::PushFont(UI::GetFonts().small);
+            ImGui::TextColored(pal.textSecondary, "%s", g.subTitle.c_str());
+            if (UI::GetFonts().small) ImGui::PopFont();
+        }
 
         if (UI::GetFonts().small) ImGui::PushFont(UI::GetFonts().small);
-        ImGui::TextColored(pal.textSecondary, "%s  •  %s", g.gameCode.c_str(), g.region.c_str());
+        ImGui::TextColored(pal.textSecondary, "%s | %s", g.gameCode.c_str(), g.region.c_str());
         if (g.hasRemasterPack)
         {
             ImGui::SameLine();
-            ImGui::TextColored(pal.accent, "★ Pack");
+            ImGui::TextColored(pal.accent, "[Pack]");
         }
         if (UI::GetFonts().small) ImGui::PopFont();
 
@@ -757,12 +843,13 @@ void AppUI::RenderTabStates()
         if (i == 0)
             ImGui::TextColored(pal.textSecondary, "Saved on exit");
         else
-            ImGui::TextColored(pal.textSecondary, "F%d to load  •  Shift+F%d to save", 4 + i, 4 + i);
+            ImGui::TextColored(pal.textSecondary, "F%d to load  |  Shift+F%d to save", 4 + i, 4 + i);
         if (UI::GetFonts().small) ImGui::PopFont();
         ImGui::EndGroup();
 
-        float btnX = ImGui::GetContentRegionAvail().x - (s.exists ? 132.0f : 64.0f);
-        ImGui::SetCursorPos(ImVec2(start.x + std::max(btnX, 200.0f), start.y + 7));
+        float totalBtnW = s.exists ? 126.0f : 60.0f;
+        float rightEdge = ImGui::GetWindowContentRegionMax().x - totalBtnW;
+        ImGui::SetCursorPos(ImVec2(std::max(start.x + 190.0f, rightEdge), start.y + 7));
         if (s.exists)
         {
             if (UI::PillButton("Load", true, ImVec2(60, 30)))
@@ -944,9 +1031,9 @@ void AppUI::RenderTabClips()
             ImGui::TextUnformatted(c.name.c_str());
             if (UI::GetFonts().bold) ImGui::PopFont();
             ImGui::SameLine(0, 14);
-            ImGui::TextColored(pal.textSecondary, "%s  •  %u camera keys",
+            ImGui::TextColored(pal.textSecondary, "%s  |  %u camera keys",
                                FormatClipTime(c.totalFrames).c_str(), c.keyframeCount);
-            ImGui::SameLine(ImGui::GetContentRegionAvail().x - 140);
+            ImGui::SameLine(std::max(260.0f, ImGui::GetWindowContentRegionMax().x - 228.0f));
             if (UI::PillButton("Open in Studio", true, ImVec2(138, 28)))
             {
                 if (clips_.StartPlayback(emulator_, c))
@@ -956,6 +1043,14 @@ void AppUI::RenderTabClips()
                         r->FreeCamera().enabled = true;
                     NotifyStatus("Playing clip: " + c.name);
                 }
+            }
+            ImGui::SameLine(0, 8);
+            if (UI::PillButton("Delete", false, ImVec2(74, 28)))
+            {
+                clips_.DeleteClip(c, config_.clipsDir, emulator_.CurrentGameCode());
+                NotifyStatus("Deleted clip: " + c.name);
+                ImGui::PopID();
+                break;
             }
             ImGui::Separator();
             ImGui::Spacing();
@@ -1126,7 +1221,11 @@ void AppUI::RenderTabGraphics()
         ch = true;
     }
 
-    ch |= UI::SettingToggleRow("Anisotropic filtering (8x)", "Crisp textures at oblique angles", &g.anisotropicFiltering);
+    if (UI::SettingToggleRow("Anisotropic filtering (8x)", "Crisp textures at oblique angles", &g.anisotropicFiltering))
+    {
+        assets_.ApplyAnisotropy(g.anisotropicFiltering);
+        ch = true;
+    }
     ch |= UI::SettingToggleRow("60 FPS 3D interpolation", "Smooth motion interpolation for 30fps DS games", &g.frameInterpolation60);
     ch |= UI::SettingToggleRow("VSync", "Eliminate screen tearing", &g.vsync);
     ch |= UI::SettingToggleRow("Performance overlay", "Show FPS, internal resolution, and 3D stats", &g.showFpsOverlay);
@@ -1304,7 +1403,10 @@ void AppUI::RenderTabCheats()
     ImGui::Spacing();
     if (UI::PillButton("+ Add & Enable Cheat", true, ImVec2(180, 32)))
     {
-        if (emulator_.AddCheat(newCheatName_, newCheatCode_, true))
+        std::string cname = newCheatName_;
+        if (cname.empty())
+            cname = "Cheat #" + std::to_string(emulator_.Cheats().size() + 1);
+        if (emulator_.AddCheat(cname, newCheatCode_, true))
         {
             NotifyStatus("Added Action Replay cheat!");
             newCheatName_[0] = '\0';
@@ -1353,7 +1455,7 @@ void AppUI::RenderTabPacks()
             ImGui::TextColored(pal.success, "ACTIVE");
         }
         if (UI::GetFonts().small) ImGui::PushFont(UI::GetFonts().small);
-        ImGui::TextColored(pal.textSecondary, "by %s  •  v%s  —  %s", p.author.c_str(), p.version.c_str(), p.description.c_str());
+        ImGui::TextColored(pal.textSecondary, "by %s  |  v%s  -  %s", p.author.c_str(), p.version.c_str(), p.description.c_str());
         if (UI::GetFonts().small) ImGui::PopFont();
 
         if (UI::PillButton(isActive ? "Re-apply Pack" : "Apply Pack", !isActive, ImVec2(126, 28)))
@@ -1382,8 +1484,11 @@ void AppUI::RenderTabPacks()
     }
     else
     {
-        if (packTitleBuf_[0] == '\0')
+        if (lastPackGameCode_ != emulator_.CurrentGameCode() || packTitleBuf_[0] == '\0')
+        {
+            lastPackGameCode_ = emulator_.CurrentGameCode();
             std::snprintf(packTitleBuf_, sizeof(packTitleBuf_), "%s Remastered", emulator_.CurrentGameTitle().c_str());
+        }
 
         ImGui::Text("Game ID: %s", emulator_.CurrentGameCode().c_str());
         ImGui::SetNextItemWidth(-1);
@@ -1397,7 +1502,7 @@ void AppUI::RenderTabPacks()
         {
             if (packs_.SavePackFromCurrentConfig(config_.packsDir,
                                                  emulator_.CurrentGameCode(),
-                                                 packTitleBuf_, packAuthorBuf_, packDescBuf_, config_))
+                                                 packTitleBuf_, packAuthorBuf_, packDescBuf_, config_, &assets_))
             {
                 NotifyStatus("Saved pack to packs/" + emulator_.CurrentGameCode() + "/pack.json");
             }

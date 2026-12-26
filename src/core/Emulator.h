@@ -121,6 +121,11 @@ public:
 
     // Audio updates
     void ApplyAudioSettings();
+    void SetSessionMuted(bool muted) { sessionMuted_ = muted; }
+    bool IsSessionMuted() const { return sessionMuted_; }
+    void SetAudioPaused(bool paused) { audioPaused_ = paused; }
+    bool IsEffectivelyMuted() const { return config_.sound.muted || sessionMuted_; }
+    void ClearAudioBuffer();
 
     // Stats
     float CurrentFps() const { return currentFps_; }
@@ -162,6 +167,8 @@ private:
 
     // Audio ring buffer (interleaved stereo s16 at 48kHz)
     SDL_AudioDeviceID audioDevice_ = 0;
+    std::atomic<bool> sessionMuted_{false};
+    std::atomic<bool> audioPaused_{false};
     std::mutex audioMutex_;
     std::vector<int16_t> audioRing_;
     size_t audioReadPos_ = 0;

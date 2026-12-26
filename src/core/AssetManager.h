@@ -96,7 +96,9 @@ public:
     bool RegisterModelOverride(uint64_t meshHash, const std::string& modelPath);
     void SetBillboardRule(uint64_t texHash, BillboardStyle style);
     BillboardStyle GetBillboardRule(uint64_t texHash) const;
+    const std::unordered_map<uint64_t, BillboardStyle>& GetBillboardRules() const { return billboardRules_; }
     bool IsTextureFoliageCutout(uint64_t texHash) const;
+    void ApplyAnisotropy(bool enabled);
 
     const CustomMeshGPU* GetModelOverride(uint64_t meshHash) const;
 

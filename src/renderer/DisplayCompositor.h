@@ -75,6 +75,8 @@ private:
     bool bottomIsMain_ = false;
     bool pipVisible_ = false;
     bool pipIsBottom_ = false;
+    bool lastWidescreen3D_ = false;
+    float lastAspectScale_ = 1.0f;
 };
 
 } // namespace reDS

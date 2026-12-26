@@ -547,6 +547,7 @@ bool AssetManager::LoadCustomMeshFile(const std::string& path, CustomMeshGPU& ou
 
         auto parseFaceCorner = [&](const std::string& tok) -> MeshVertexGPU {
             MeshVertexGPU mv{};
+            mv.normal = glm::vec3(0.0f);
             int vi = 0, ti = 0, ni = 0;
             size_t s1 = tok.find('/');
             if (s1 == std::string::npos)
@@ -633,32 +634,44 @@ bool AssetManager::LoadCustomMeshFile(const std::string& path, CustomMeshGPU& ou
                 if (posIt == prim.attributes.end()) continue;
                 const auto& posAcc = model.accessors[posIt->second];
                 const auto& posBv = model.bufferViews[posAcc.bufferView];
-                const float* posPtr = reinterpret_cast<const float*>(
-                    model.buffers[posBv.buffer].data.data() + posBv.byteOffset + posAcc.byteOffset);
+                const uint8_t* posRaw = model.buffers[posBv.buffer].data.data() + posBv.byteOffset + posAcc.byteOffset;
+                size_t posStride = posBv.byteStride ? posBv.byteStride : (sizeof(float) * 3);
 
-                const float* normPtr = nullptr;
+                const uint8_t* normRaw = nullptr;
+                size_t normStride = sizeof(float) * 3;
                 if (auto nIt = prim.attributes.find("NORMAL"); nIt != prim.attributes.end())
                 {
                     const auto& nAcc = model.accessors[nIt->second];
                     const auto& nBv = model.bufferViews[nAcc.bufferView];
-                    normPtr = reinterpret_cast<const float*>(
-                        model.buffers[nBv.buffer].data.data() + nBv.byteOffset + nAcc.byteOffset);
+                    normRaw = model.buffers[nBv.buffer].data.data() + nBv.byteOffset + nAcc.byteOffset;
+                    normStride = nBv.byteStride ? nBv.byteStride : (sizeof(float) * 3);
                 }
 
-                const float* uvPtr = nullptr;
+                const uint8_t* uvRaw = nullptr;
+                size_t uvStride = sizeof(float) * 2;
                 if (auto uIt = prim.attributes.find("TEXCOORD_0"); uIt != prim.attributes.end())
                 {
                     const auto& uAcc = model.accessors[uIt->second];
                     const auto& uBv = model.bufferViews[uAcc.bufferView];
-                    uvPtr = reinterpret_cast<const float*>(
-                        model.buffers[uBv.buffer].data.data() + uBv.byteOffset + uAcc.byteOffset);
+                    uvRaw = model.buffers[uBv.buffer].data.data() + uBv.byteOffset + uAcc.byteOffset;
+                    uvStride = uBv.byteStride ? uBv.byteStride : (sizeof(float) * 2);
                 }
 
                 auto pushIndex = [&](size_t i) {
                     MeshVertexGPU v{};
-                    v.pos = {posPtr[i * 3 + 0], posPtr[i * 3 + 1], posPtr[i * 3 + 2]};
-                    if (normPtr) v.normal = {normPtr[i * 3 + 0], normPtr[i * 3 + 1], normPtr[i * 3 + 2]};
-                    if (uvPtr) v.uv = {uvPtr[i * 2 + 0], uvPtr[i * 2 + 1]};
+                    v.normal = glm::vec3(0.0f);
+                    const float* p = reinterpret_cast<const float*>(posRaw + i * posStride);
+                    v.pos = {p[0], p[1], p[2]};
+                    if (normRaw)
+                    {
+                        const float* n = reinterpret_cast<const float*>(normRaw + i * normStride);
+                        v.normal = {n[0], n[1], n[2]};
+                    }
+                    if (uvRaw)
+                    {
+                        const float* u = reinterpret_cast<const float*>(uvRaw + i * uvStride);
+                        v.uv = {u[0], u[1]};
+                    }
                     verts.push_back(v);
                 };
 
@@ -705,10 +718,11 @@ bool AssetManager::LoadCustomMeshFile(const std::string& path, CustomMeshGPU& ou
         }
         if (glm::length(verts[i].normal) < 0.01f)
         {
-            glm::vec3 n = glm::normalize(glm::cross(verts[i + 1].pos - verts[i].pos,
-                                                    verts[i + 2].pos - verts[i].pos));
-            if (std::isfinite(n.x))
-                verts[i].normal = verts[i + 1].normal = verts[i + 2].normal = n;
+            glm::vec3 c = glm::cross(verts[i + 1].pos - verts[i].pos,
+                                     verts[i + 2].pos - verts[i].pos);
+            float clen = glm::length(c);
+            glm::vec3 n = (clen > 1e-6f) ? (c / clen) : glm::vec3(0.0f, 1.0f, 0.0f);
+            verts[i].normal = verts[i + 1].normal = verts[i + 2].normal = n;
         }
     }
 
@@ -777,6 +791,20 @@ bool AssetManager::IsTextureFoliageCutout(uint64_t texHash) const
 {
     auto it = texCache_.find(texHash);
     return (it != texCache_.end()) ? it->second.isFoliageCutout : false;
+}
+
+void AssetManager::ApplyAnisotropy(bool enabled)
+{
+    float aniso = enabled ? 8.0f : 1.0f;
+    for (const auto& [h, info] : texCache_)
+    {
+        if (info.glTexId)
+        {
+            glBindTexture(GL_TEXTURE_2D, info.glTexId);
+            glTexParameterf(GL_TEXTURE_2D, 0x84FE, aniso);
+        }
+    }
+    glBindTexture(GL_TEXTURE_2D, 0);
 }
 
 bool AssetManager::DumpTexturePNG(const melonDS::GPU& gpu, uint64_t hash, const std::string& outPath)

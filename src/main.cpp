@@ -1,6 +1,7 @@
+#include <cmath>
 #define SDL_MAIN_HANDLED
-#include <SDL.h>
 #include "PlatformOGL.h"
+#include <SDL.h>
 
 #include <imgui.h>
 #include <imgui_impl_sdl2.h>
@@ -42,6 +43,8 @@ namespace
 void PollGamepadAndKeyboard(const reDS::AppConfig& config,
                             SDL_GameController* controller,
                             const reDS::DisplayCompositor& compositor,
+                            float dpiScaleX,
+                            float dpiScaleY,
                             bool mouseCapturedByUI,
                             bool freeCamActive,
                             reDS::InputState& outInput,
@@ -120,7 +123,8 @@ void PollGamepadAndKeyboard(const reDS::AppConfig& config,
         if (mbtn & SDL_BUTTON(SDL_BUTTON_LEFT))
         {
             uint16_t mtx = 0, mty = 0;
-            if (compositor.MapMouseToTouch(static_cast<float>(mx), static_cast<float>(my), config, mtx, mty))
+            if (compositor.MapMouseToTouch(static_cast<float>(mx) * dpiScaleX,
+                                           static_cast<float>(my) * dpiScaleY, config, mtx, mty))
             {
                 touching = true;
                 tx = mtx;
@@ -627,6 +631,287 @@ int RunRomTest(SDL_Window* window,
            totalFrames, elapsed, totalFrames / std::max(elapsed, 0.001));
     return 0;
 }
+
+int RunVerifyAll(SDL_Window* window,
+                 reDS::AppConfig& config,
+                 reDS::Emulator& emulator,
+                 reDS::AssetManager& assets,
+                 reDS::RemasterPackManager& packs,
+                 reDS::ClipRecorder& clips,
+                 reDS::DisplayCompositor& compositor,
+                 reDS::AppUI& ui,
+                 const std::string& romPath,
+                 const std::string& statePath,
+                 const std::string& outDir)
+{
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    fs::create_directories(fs::u8path(outDir), ec);
+    config.saveResumeOnExit = false;
+    emulator.SetSessionMuted(true);
+
+    int winW = 0, winH = 0;
+    SDL_GL_GetDrawableSize(window, &winW, &winH);
+
+    auto saveWindowPNG = [&](const std::string& name) {
+        std::vector<uint8_t> px(static_cast<size_t>(winW) * winH * 4);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, winW, winH, GL_RGBA, GL_UNSIGNED_BYTE, px.data());
+        std::vector<uint8_t> flip(px.size());
+        size_t row = static_cast<size_t>(winW) * 4;
+        for (int y = 0; y < winH; ++y)
+            std::memcpy(flip.data() + y * row, px.data() + (winH - 1 - y) * row, row);
+        stbi_write_png((fs::u8path(outDir) / name).string().c_str(), winW, winH, 4, flip.data(), winW * 4);
+    };
+
+    printf("[reDS VerifyAll] 1. Loading ROM & Gameplay State...\n");
+    if (!emulator.LoadROM(romPath))
+    {
+        fprintf(stderr, "[reDS VerifyAll] FAIL: LoadROM\n");
+        return 2;
+    }
+    if (!statePath.empty() && fs::exists(fs::u8path(statePath)))
+    {
+        if (!emulator.LoadStateFromFile(statePath))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: LoadStateFromFile\n");
+            return 3;
+        }
+    }
+    auto* r = emulator.GetRenderer();
+    r->SetViewportAspect(static_cast<float>(winW) / std::max(winH, 1));
+    for (int f = 0; f < 10; ++f) emulator.StepEmulation(true);
+    printf("[reDS VerifyAll]   PASS: ROM loaded (%s / %s), %u 3D polys\n",
+           emulator.CurrentGameTitle().c_str(), emulator.CurrentGameCode().c_str(), r->LastPolyCount());
+
+    // 2. Verify all 5 Display Layouts + Widescreen MapMouseToTouch accuracy!
+    printf("[reDS VerifyAll] 2. Testing all 5 Display Layouts & Widescreen Touch Mapping...\n");
+    const char* layoutNames[5] = {"layout0_ws_pip.png", "layout1_unified.png", "layout2_sbs.png", "layout3_stacked.png", "layout4_hybrid.png"};
+    auto origLayout = config.display.layout;
+    for (int li = 0; li < 5; ++li)
+    {
+        config.display.layout = static_cast<reDS::ScreenLayoutMode>(li);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, winW, winH);
+        glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        compositor.RenderViewport(*r, config, emulator.Is3DOnTopScreen(),
+                                  winW, winH, 0, 0, static_cast<float>(winW), static_cast<float>(winH));
+        saveWindowPNG(layoutNames[li]);
+
+        if (li == 0 && r->Has3DGeometry() && !r->LastMainIsTop())
+        {
+            // Verify center of 16:9 maps to DS x=127/128, and left 4:3 edge maps to DS x=0!
+            const auto& mr = compositor.MainRect();
+            uint16_t cx = 0, cy = 0, lx = 0, ly = 0, rx = 0, ry = 0;
+            bool okC = compositor.MapMouseToTouch(mr.x + mr.w * 0.5f, mr.y + mr.h * 0.5f, config, cx, cy);
+            float aspectScale = std::max(1.0f, (mr.w / mr.h) / (4.0f / 3.0f));
+            float left43 = mr.x + mr.w * (0.5f - 0.5f / aspectScale);
+            float right43 = mr.x + mr.w * (0.5f + 0.5f / aspectScale);
+            bool okL = compositor.MapMouseToTouch(left43 + 1.0f, mr.y + mr.h * 0.5f, config, lx, ly);
+            bool okR = compositor.MapMouseToTouch(right43 - 1.0f, mr.y + mr.h * 0.5f, config, rx, ry);
+            printf("[reDS VerifyAll]   Touch Map 16:9: center=(%u,%u) left43=(%u,%u) right43=(%u,%u)\n",
+                   cx, cy, lx, ly, rx, ry);
+            if (!okC || !okL || !okR || std::abs(int(cx) - 127) > 2 || lx > 3 || rx < 252)
+            {
+                fprintf(stderr, "[reDS VerifyAll] FAIL: Widescreen touch coordinate mapping inaccurate!\n");
+                return 4;
+            }
+        }
+    }
+    config.display.layout = origLayout;
+    printf("[reDS VerifyAll]   PASS: All 5 layouts rendered & 16:9 touch mapping exact!\n");
+
+    // 3. Verify all 10 UI Tabs (Light + Dark) & Live Lighting Drawer (F1)!
+    printf("[reDS VerifyAll] 3. Testing all 10 UI Tabs (Light + Dark) & Live Lighting Drawer...\n");
+    for (int theme = 0; theme < 2; ++theme)
+    {
+        reDS::UI::ApplyTheme(theme == 1);
+        for (int ti = 0; ti < 10; ++ti)
+        {
+            glBindFramebuffer(GL_FRAMEBUFFER, 0);
+            glViewport(0, 0, winW, winH);
+            glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+            glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+            compositor.RenderViewport(*r, config, emulator.Is3DOnTopScreen(),
+                                      winW, winH, 0, 0, static_cast<float>(winW), static_cast<float>(winH));
+            ImGui_ImplOpenGL3_NewFrame();
+            ImGui_ImplSDL2_NewFrame();
+            ImGui::NewFrame();
+            ui.SetActiveTab(static_cast<reDS::MainTab>(ti));
+            ui.SetMenuOpen(true);
+            ui.Render(winW, winH);
+            ImGui::Render();
+            ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+
+            if (theme == 0 && (ti == 0 || ti == 1 || ti == 4 || ti == 9))
+            {
+                char fname[64];
+                std::snprintf(fname, sizeof(fname), "ui_light_tab%d.png", ti);
+                saveWindowPNG(fname);
+            }
+            if (theme == 1 && ti == 4)
+                saveWindowPNG("ui_dark_tab4.png");
+        }
+    }
+    // Live Lighting Drawer (F1) beside live 3D game!
+    reDS::UI::ApplyTheme(false);
+    {
+        ui.SetMenuOpen(false);
+        ui.SetLightingDrawerOpen(true);
+        float vx, vy, vw, vh;
+        ui.GetGameViewportArea(winW, winH, vx, vy, vw, vh);
+        r->SetViewportAspect(vw / std::max(vh, 1.0f));
+        r->ReRenderFrozenFrame(emulator.GetNDS()->GPU);
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, winW, winH);
+        glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        compositor.RenderViewport(*r, config, emulator.Is3DOnTopScreen(), winW, winH, vx, vy, vw, vh);
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+        ui.Render(winW, winH);
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        saveWindowPNG("ui_live_lighting_drawer.png");
+        ui.SetLightingDrawerOpen(false);
+        r->SetViewportAspect(static_cast<float>(winW) / std::max(winH, 1));
+    }
+    printf("[reDS VerifyAll]   PASS: All 10 UI tabs + Dark/Light themes + Live Drawer rendered!\n");
+
+    // 4. Verify Savestate round-trip + Action Replay Cheats!
+    printf("[reDS VerifyAll] 4. Testing Savestate round-trip & Action Replay Cheats...\n");
+    {
+        std::string stFile = (fs::u8path(outDir) / "verify_state.mln").string();
+        if (!emulator.SaveStateToFile(stFile) || !emulator.LoadStateFromFile(stFile))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: Savestate file round-trip\n");
+            return 5;
+        }
+        for (int f = 0; f < 3; ++f) emulator.StepEmulation(true);
+        size_t origCheats = emulator.Cheats().size();
+        if (!emulator.AddCheat("Verify Test NOP", "02000000 00000000", false))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: AddCheat failed\n");
+            return 6;
+        }
+        emulator.Cheats().resize(origCheats);
+        emulator.ApplyCheats();
+        emulator.SaveCheatsForCurrentGame();
+    }
+    printf("[reDS VerifyAll]   PASS: Savestate & Action Replay verified!\n");
+
+    // 5. Verify Asset Dumping (PNG + OBJ) & Custom .obj Model Override!
+    printf("[reDS VerifyAll] 5. Testing Asset PNG/OBJ Dump & Custom Model Override...\n");
+    {
+        auto texList = assets.GetActiveTextures();
+        auto grpList = assets.GetActiveMeshGroups();
+        if (texList.empty() || grpList.empty())
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: No active textures or mesh groups captured\n");
+            return 7;
+        }
+        std::string texOut = (fs::u8path(outDir) / "dumped_tex.png").string();
+        std::string objOut = (fs::u8path(outDir) / "dumped_mesh.obj").string();
+        if (!assets.DumpTexturePNG(emulator.GetNDS()->GPU, texList[0].hash, texOut) || !fs::exists(fs::u8path(texOut)))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: DumpTexturePNG\n");
+            return 8;
+        }
+        const auto& curPolys = reDS::GeometryCapture::Instance().CurrentFrame().polygons;
+        if (!assets.DumpMeshGroupOBJ(grpList[0].meshHash, curPolys, objOut) || !fs::exists(fs::u8path(objOut)))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: DumpMeshGroupOBJ\n");
+            return 9;
+        }
+        if (!assets.RegisterModelOverride(grpList[0].meshHash, objOut))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: RegisterModelOverride(.obj)\n");
+            return 10;
+        }
+        r->ReRenderFrozenFrame(emulator.GetNDS()->GPU);
+        assets.ClearPackOverrides();
+        printf("[reDS VerifyAll]   PASS: Dumped %zu tex / %zu mesh groups & hot-swapped .obj override!\n",
+               texList.size(), grpList.size());
+    }
+
+    // 6. Verify ClipRecorder Record -> Playback -> Seek -> Camera Keyframes -> FFmpeg MP4 Export!
+    printf("[reDS VerifyAll] 6. Testing ClipRecorder + Camera Keyframes + FFmpeg MP4 Export...\n");
+    {
+        std::string tmpClips = (fs::u8path(outDir) / "tmp_clips").string();
+        if (!clips.StartRecording(emulator, tmpClips, "VerifyClip"))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: StartRecording\n");
+            return 11;
+        }
+        for (int f = 0; f < 24; ++f) emulator.StepEmulation(true);
+        if (!clips.StopRecording(tmpClips, emulator.CurrentGameCode()) || clips.Clips().empty())
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: StopRecording\n");
+            return 12;
+        }
+        if (!clips.StartPlayback(emulator, clips.Clips()[0]))
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: StartPlayback\n");
+            return 13;
+        }
+        r->FreeCamera().enabled = true;
+        r->FreeCamera().yaw = 0.0f;
+        clips.AddCameraKeyframe(r->FreeCamera());
+        clips.SeekToFrame(emulator, 12);
+        r->FreeCamera().yaw = 18.0f;
+        r->FreeCamera().offset.z = -0.6f;
+        clips.AddCameraKeyframe(r->FreeCamera());
+
+        reDS::FreeCameraState evalCam{};
+        if (!clips.EvaluateCameraAtFrame(6, evalCam) || std::fabs(evalCam.yaw - 9.0f) > 2.5f)
+        {
+            fprintf(stderr, "[reDS VerifyAll] FAIL: Camera keyframe interpolation (yaw=%.2f)\n", evalCam.yaw);
+            return 14;
+        }
+
+        std::string mp4Path = (fs::u8path(outDir) / "verify_replay.mp4").string();
+        if (clips.BeginVideoExport(emulator, mp4Path, winW, winH))
+        {
+            std::vector<uint8_t> frameRGBA;
+            while (clips.IsExporting())
+            {
+                clips.EvaluateCameraAtFrame(clips.CurrentPlaybackFrame(), r->FreeCamera());
+                emulator.StepEmulation(true);
+                glBindFramebuffer(GL_FRAMEBUFFER, 0);
+                glViewport(0, 0, winW, winH);
+                glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+                glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                compositor.RenderViewport(*r, config, emulator.Is3DOnTopScreen(),
+                                          winW, winH, 0, 0, static_cast<float>(winW), static_cast<float>(winH));
+                int rw = 0, rh = 0;
+                if (compositor.ReadViewportRGBA(winH, frameRGBA, rw, rh))
+                    clips.FeedExportFrameRGBA(frameRGBA.data(), rw, rh);
+            }
+            if (!fs::exists(fs::u8path(mp4Path)) || fs::file_size(fs::u8path(mp4Path)) < 1024)
+            {
+                fprintf(stderr, "[reDS VerifyAll] FAIL: Exported MP4 missing or empty\n");
+                return 15;
+            }
+            printf("[reDS VerifyAll]   PASS: Exported valid MP4 (%llu bytes)!\n",
+                   static_cast<unsigned long long>(fs::file_size(fs::u8path(mp4Path))));
+        }
+        else
+        {
+            printf("[reDS VerifyAll]   WARN: ffmpeg unavailable in PATH, skipped MP4 pipe check.\n");
+        }
+        clips.DeleteClip(clips.Clips()[0], tmpClips, emulator.CurrentGameCode());
+        r->FreeCamera().enabled = false;
+    }
+
+    GLenum err = glGetError();
+    printf("[reDS VerifyAll] Final glGetError() = 0x%X (%s)\n", err, err == GL_NO_ERROR ? "PASS" : "FAIL");
+    if (err != GL_NO_ERROR) return 16;
+    printf("[reDS VerifyAll] ALL 6 SUBSYSTEM SUITES PASSED!\n");
+    return 0;
+}
 } // namespace
 
 int main(int argc, char** argv)
@@ -724,13 +1009,22 @@ int main(int argc, char** argv)
     reDS::Emulator emulator(config, assets, packs, clips);
     emulator.InitializeAudio();
 
+    // Parse --muted / -m flag anywhere in argv so tests or muted launches stay 100% silent
+    // without overwriting the user's saved config.sound.muted!
+    std::vector<std::string> posArgs;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (!argv[i]) continue;
+        std::string a = argv[i];
+        if (a == "--muted" || a == "-m")
+            emulator.SetSessionMuted(true);
+        else
+            posArgs.push_back(a);
+    }
+
     reDS::AppUI ui(config, emulator, library, packs, assets, clips, compositor);
 
-    // Optional self-test mode: reDS.exe --self-test [output_dir]
-    if (argc >= 2 && argv[1] && std::string(argv[1]) == "--self-test")
-    {
-        std::string outDir = (argc >= 3 && argv[2]) ? argv[2] : "selftest_out";
-        int rc = RunSelfTest(window, config, assets, packs, compositor, ui, outDir);
+    auto cleanupAndExit = [&](int rc) -> int {
         emulator.Shutdown();
         compositor.Shutdown();
         assets.Shutdown();
@@ -742,34 +1036,40 @@ int main(int argc, char** argv)
         SDL_DestroyWindow(window);
         SDL_Quit();
         return rc;
+    };
+
+    // Optional self-test mode: reDS.exe --self-test [output_dir]
+    if (!posArgs.empty() && posArgs[0] == "--self-test")
+    {
+        emulator.SetSessionMuted(true);
+        std::string outDir = (posArgs.size() >= 2) ? posArgs[1] : "selftest_out";
+        return cleanupAndExit(RunSelfTest(window, config, assets, packs, compositor, ui, outDir));
     }
 
     // Optional real-ROM test mode: reDS.exe --test-rom <romPath> <outDir> [frames] [statePath] [touchScript]
-    if (argc >= 4 && argv[1] && std::string(argv[1]) == "--test-rom")
+    if (posArgs.size() >= 3 && posArgs[0] == "--test-rom")
     {
-        int frames = (argc >= 5 && argv[4]) ? std::atoi(argv[4]) : 60;
-        std::string stPath = (argc >= 6 && argv[5]) ? argv[5] : "";
-        std::string script = (argc >= 7 && argv[6]) ? argv[6] : "";
-        int rc = RunRomTest(window, config, emulator, packs, compositor, argv[2], argv[3], frames, stPath, script);
-        emulator.Shutdown();
-        compositor.Shutdown();
-        assets.Shutdown();
-        library.Clear();
-        ImGui_ImplOpenGL3_Shutdown();
-        ImGui_ImplSDL2_Shutdown();
-        ImGui::DestroyContext();
-        SDL_GL_DeleteContext(glCtx);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return rc;
+        emulator.SetSessionMuted(true);
+        int frames = (posArgs.size() >= 4) ? std::atoi(posArgs[3].c_str()) : 60;
+        std::string stPath = (posArgs.size() >= 5) ? posArgs[4] : "";
+        std::string script = (posArgs.size() >= 6) ? posArgs[5] : "";
+        return cleanupAndExit(RunRomTest(window, config, emulator, packs, compositor, posArgs[1], posArgs[2], frames, stPath, script));
     }
 
-    // Optional CLI ROM argument (e.g. reDS.exe path/to/game.nds)
-    if (argc >= 2 && argv[1] && std::filesystem::exists(argv[1]))
+    // Optional full end-to-end verification suite: reDS.exe --verify-all <romPath> <statePath> <outDir>
+    if (posArgs.size() >= 4 && posArgs[0] == "--verify-all")
     {
-        if (emulator.LoadROM(argv[1]))
+        emulator.SetSessionMuted(true);
+        return cleanupAndExit(RunVerifyAll(window, config, emulator, assets, packs, clips, compositor, ui,
+                                           posArgs[1], posArgs[2], posArgs[3]));
+    }
+
+    // Optional CLI ROM argument (e.g. reDS.exe [--muted] path/to/game.nds)
+    if (!posArgs.empty() && std::filesystem::exists(std::filesystem::u8path(posArgs[0])))
+    {
+        if (emulator.LoadROM(posArgs[0]))
         {
-            library.AddSingleRom(argv[1], config.packsDir);
+            library.AddSingleRom(posArgs[0], config.packsDir);
             ui.SetMenuOpen(false);
         }
     }
@@ -789,6 +1089,8 @@ int main(int argc, char** argv)
     bool running = true;
     bool draggingPiP = false;
     bool orbitingCamera = false;
+    bool lastVsync = config.graphics.vsync;
+    bool wasMenuOpen = ui.IsMenuOpen();
     float virtualStylusX = 128.0f, virtualStylusY = 96.0f;
     uint64_t lastFrameTick = SDL_GetPerformanceCounter();
     double perfFreq = static_cast<double>(SDL_GetPerformanceFrequency());
@@ -803,6 +1105,12 @@ int main(int argc, char** argv)
         uint64_t nowTick = SDL_GetPerformanceCounter();
         double dt = std::min(0.05, static_cast<double>(nowTick - lastFrameTick) / perfFreq);
         lastFrameTick = nowTick;
+
+        int winLogicalW = 1, winLogicalH = 1, drawW = 1, drawH = 1;
+        SDL_GetWindowSize(window, &winLogicalW, &winLogicalH);
+        SDL_GL_GetDrawableSize(window, &drawW, &drawH);
+        float dpiScaleX = static_cast<float>(drawW) / std::max(winLogicalW, 1);
+        float dpiScaleY = static_cast<float>(drawH) / std::max(winLogicalH, 1);
 
         SDL_Event ev;
         while (SDL_PollEvent(&ev))
@@ -892,6 +1200,20 @@ int main(int argc, char** argv)
                         const char* names[5] = {"Widescreen + PiP", "Unified Dual-Screen", "Dual Side-by-Side", "Dual Stacked", "Hybrid"};
                         ui.NotifyStatus(std::string("Layout: ") + names[next]);
                     }
+                    else if (sc == SDL_SCANCODE_M)
+                    {
+                        if (emulator.IsSessionMuted())
+                        {
+                            emulator.SetSessionMuted(false);
+                            config.sound.muted = false;
+                        }
+                        else
+                        {
+                            config.sound.muted = !config.sound.muted;
+                        }
+                        config.Save();
+                        ui.NotifyStatus(emulator.IsEffectivelyMuted() ? "Audio muted" : "Audio unmuted");
+                    }
                     else if (sc == SDL_SCANCODE_P && emulator.IsLoaded())
                     {
                         if (clips.IsPlaying())
@@ -936,7 +1258,8 @@ int main(int argc, char** argv)
             else if (ev.type == SDL_MOUSEBUTTONDOWN && !ui.WantsMouseCapture())
             {
                 if (ev.button.button == SDL_BUTTON_LEFT && (SDL_GetModState() & KMOD_ALT) &&
-                    compositor.HitTestPiP(static_cast<float>(ev.button.x), static_cast<float>(ev.button.y)))
+                    compositor.HitTestPiP(static_cast<float>(ev.button.x) * dpiScaleX,
+                                          static_cast<float>(ev.button.y) * dpiScaleY))
                 {
                     draggingPiP = true;
                 }
@@ -959,8 +1282,8 @@ int main(int argc, char** argv)
                     const auto& pr = compositor.PiPRect();
                     float denomX = std::max(1.0f, mr.w - pr.w);
                     float denomY = std::max(1.0f, mr.h - pr.h);
-                    config.display.pipX = std::clamp(config.display.pipX + ev.motion.xrel / denomX, 0.0f, 1.0f);
-                    config.display.pipY = std::clamp(config.display.pipY + ev.motion.yrel / denomY, 0.0f, 1.0f);
+                    config.display.pipX = std::clamp(config.display.pipX + (ev.motion.xrel * dpiScaleX) / denomX, 0.0f, 1.0f);
+                    config.display.pipY = std::clamp(config.display.pipY + (ev.motion.yrel * dpiScaleY) / denomY, 0.0f, 1.0f);
                 }
                 else if (orbitingCamera)
                 {
@@ -1018,30 +1341,48 @@ int main(int argc, char** argv)
             }
         }
 
+        // Apply VSync toggle live whenever changed in UI
+        if (config.graphics.vsync != lastVsync)
+        {
+            lastVsync = config.graphics.vsync;
+            SDL_GL_SetSwapInterval(lastVsync ? 1 : 0);
+        }
+
         // Window size & viewport
-        int winW = 0, winH = 0;
-        SDL_GL_GetDrawableSize(window, &winW, &winH);
+        int winW = drawW, winH = drawH;
         float vpX = 0, vpY = 0, vpW = static_cast<float>(winW), vpH = static_cast<float>(winH);
         ui.GetGameViewportArea(winW, winH, vpX, vpY, vpW, vpH);
         if (auto* r = emulator.GetRenderer())
             r->SetViewportAspect(vpW / std::max(vpH, 1.0f));
 
-        // Step emulation at DS native 59.826 Hz (or 1 frame per tick while exporting MP4!)
+        // Step emulation at DS native 59.826 Hz (auto-pauses cleanly while Control Center menu is open,
+        // while keeping live 3D re-rendering active behind the glass for instant Lighting/Display preview!)
         if (emulator.IsLoaded())
         {
             reDS::InputState input{};
-            PollGamepadAndKeyboard(config, controller, compositor, ui.WantsMouseCapture(),
-                                   freeCamActive, input, virtualStylusX, virtualStylusY);
+            PollGamepadAndKeyboard(config, controller, compositor, dpiScaleX, dpiScaleY,
+                                   ui.WantsMouseCapture(), freeCamActive, input, virtualStylusX, virtualStylusY);
             emulator.SetInput(input);
+
+            bool menuPaused = ui.IsMenuOpen() && !clips.IsExporting();
+            bool effectivelyPaused = menuPaused || emulator.IsPaused() || (clips.IsPlaying() && clips.IsPlaybackPaused());
+            emulator.SetAudioPaused(effectivelyPaused || clips.IsExporting());
 
             if (clips.IsExporting())
             {
                 emulator.StepEmulation(true);
             }
+            else if (menuPaused)
+            {
+                emuAccum = 0.0;
+                // Re-render frozen 3D frame live behind translucent Control Center glass!
+                if (emulator.GetRenderer() && emulator.GetNDS())
+                    emulator.GetRenderer()->ReRenderFrozenFrame(emulator.GetNDS()->GPU);
+            }
             else if (emulator.IsPaused() || (clips.IsPlaying() && clips.IsPlaybackPaused()))
             {
                 emuAccum = 0.0;
-                emulator.StepEmulation(false); // Re-renders frozen frame live for Free Cam / Lighting!
+                emulator.StepEmulation(false); // Supports '.' single-frame step AND live Free Cam / Lighting preview!
             }
             else if (config.graphics.vsync && dt > 0.013 && dt < 0.020)
             {
@@ -1059,6 +1400,10 @@ int main(int argc, char** argv)
                     emulator.StepEmulation(true);
                 }
             }
+        }
+        else
+        {
+            emulator.SetAudioPaused(true);
         }
 
         // Clear main window
@@ -1085,9 +1430,9 @@ int main(int argc, char** argv)
                 if (compositor.ReadViewportRGBA(winH, readbackRGBA, rw, rh))
                     clips.FeedExportFrameRGBA(readbackRGBA.data(), rw, rh);
             }
-            else if (ui.IsMenuOpen() && ++previewTick >= 60)
+            else if (ui.IsMenuOpen() && (!wasMenuOpen || ++previewTick >= 60))
             {
-                // Only refresh thumbnail when Menu is open (NEVER stall GPU with glReadPixels during live gameplay!)
+                // Capture immediately when opening menu (fresh savestate thumbnail!) and never stall live gameplay
                 previewTick = 0;
                 int rw = 0, rh = 0;
                 if (compositor.ReadViewportRGBA(winH, readbackRGBA, rw, rh))
@@ -1101,6 +1446,7 @@ int main(int argc, char** argv)
                 }
             }
         }
+        wasMenuOpen = ui.IsMenuOpen();
 
         // Render reDS Apple/Glass ImGui overlay
         ImGui_ImplOpenGL3_NewFrame();

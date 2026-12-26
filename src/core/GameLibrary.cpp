@@ -170,8 +170,13 @@ bool GameLibrary::ParseRomEntry(const std::string& romPath, const std::string& p
                 if (nl != std::string::npos)
                 {
                     out.title = fullTitle.substr(0, nl);
-                    out.subTitle = fullTitle.substr(nl + 1);
-                    std::replace(out.subTitle.begin(), out.subTitle.end(), '\n', ' ');
+                    std::string rest = fullTitle.substr(nl + 1);
+                    auto nl2 = rest.find('\n');
+                    // Line 2 is usually game subtitle (e.g. "Phantom Hourglass"), line 3 is publisher ("Nintendo")
+                    if (nl2 != std::string::npos)
+                        out.subTitle = rest.substr(0, nl2);
+                    else
+                        out.subTitle = rest;
                 }
                 else
                 {

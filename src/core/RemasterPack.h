@@ -43,7 +43,8 @@ public:
                                    const std::string& title,
                                    const std::string& author,
                                    const std::string& description,
-                                   const AppConfig& config);
+                                   const AppConfig& config,
+                                   const AssetManager* assets = nullptr);
 
     const std::vector<RemasterPack>& Packs() const { return packs_; }
     const std::string& ActivePackId() const { return activePackId_; }

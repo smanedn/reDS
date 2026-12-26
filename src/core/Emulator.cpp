@@ -203,13 +203,14 @@ void Emulator::SDLAudioCallback(void* userdata, uint8_t* stream, int len)
 void Emulator::FillAudioStream(int16_t* out, int stereoSamples)
 {
     std::lock_guard<std::mutex> lock(audioMutex_);
-    float vol = config_.sound.muted ? 0.0f : std::clamp(config_.sound.masterVolume, 0.0f, 1.5f);
+    bool silence = config_.sound.muted || sessionMuted_.load() || audioPaused_.load();
+    float vol = silence ? 0.0f : std::clamp(config_.sound.masterVolume, 0.0f, 1.5f);
     size_t ringSize = audioRing_.size();
 
     for (int i = 0; i < stereoSamples; ++i)
     {
         int16_t l = 0, r = 0;
-        if (audioCount_ >= 2)
+        if (!audioPaused_.load() && audioCount_ >= 2)
         {
             l = audioRing_[audioReadPos_];
             audioReadPos_ = (audioReadPos_ + 1) % ringSize;
@@ -222,6 +223,14 @@ void Emulator::FillAudioStream(int16_t* out, int stereoSamples)
         out[i * 2 + 0] = static_cast<int16_t>(std::clamp(sl, -32768, 32767));
         out[i * 2 + 1] = static_cast<int16_t>(std::clamp(sr, -32768, 32767));
     }
+}
+
+void Emulator::ClearAudioBuffer()
+{
+    std::lock_guard<std::mutex> lock(audioMutex_);
+    audioReadPos_ = 0;
+    audioWritePos_ = 0;
+    audioCount_ = 0;
 }
 
 void Emulator::DrainSPUToRingBuffer()
@@ -377,6 +386,7 @@ void Emulator::UnloadROM()
         nds_.reset();
     }
     rendererPtr_ = nullptr;
+    ClearAudioBuffer();
     GeometryCapture::Instance().Reset();
     currentRomPath_.clear();
     currentGameCode_.clear();
@@ -387,6 +397,7 @@ void Emulator::UnloadROM()
 void Emulator::Reset()
 {
     if (!nds_) return;
+    ClearAudioBuffer();
     GeometryCapture::Instance().Reset();
     nds_->Reset();
     nds_->SetupDirectBoot(currentRomPath_);
@@ -452,8 +463,9 @@ bool Emulator::StepEmulation(bool allowStep)
 
     // Configure BoxTest widescreen expansion / free camera bypass
     bool freeCamActive = rendererPtr_ && rendererPtr_->IsFreeCamActive();
+    float effAspect = rendererPtr_ ? rendererPtr_->GetEffectiveAspect() : (4.0f / 3.0f);
     float aspect = config_.display.widescreen3D
-        ? std::max(1.0f, config_.display.aspectRatio / (4.0f / 3.0f))
+        ? std::max(1.0f, effAspect / (4.0f / 3.0f))
         : 1.0f;
     GeometryCapture::Instance().SetBoxTestWidescreenScale(
         config_.display.expandBoxTest ? aspect : 1.0f,
@@ -547,11 +559,13 @@ bool Emulator::LoadStateFromMemory(const std::vector<uint8_t>& data)
     melonDS::Savestate state(mutableBuf.data(), static_cast<melonDS::u32>(mutableBuf.size()), false);
     if (state.Error) return false;
     GeometryCapture::Instance().Reset();
+    ClearAudioBuffer();
     bool ok = nds_->DoSavestate(&state);
     if (ok)
     {
         ApplyCheats();
         ApplyAudioSettings();
+        if (paused_) stepFrames_ = std::max(stepFrames_, 1);
     }
     return ok;
 }

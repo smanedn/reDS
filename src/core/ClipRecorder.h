@@ -64,6 +64,7 @@ public:
     ~ClipRecorder();
 
     void ScanClips(const std::string& clipsDir, const std::string& gameCode);
+    bool DeleteClip(const ClipInfo& clip, const std::string& clipsDir, const std::string& gameCode);
     const std::vector<ClipInfo>& Clips() const { return clips_; }
 
     // Recording

@@ -51,6 +51,7 @@ public:
     void ToggleMenu() { menuOpen_ = !menuOpen_; }
 
     bool IsLightingDrawerOpen() const { return lightingDrawerOpen_; }
+    void SetLightingDrawerOpen(bool open) { lightingDrawerOpen_ = open; }
     void ToggleLightingDrawer() { lightingDrawerOpen_ = !lightingDrawerOpen_; }
 
     bool WantsKeyboardCapture() const;
@@ -104,6 +105,7 @@ private:
     char packTitleBuf_[128]{};
     char packAuthorBuf_[128] = "reDS User";
     char packDescBuf_[256] = "Custom reDS Remaster Pack";
+    std::string lastPackGameCode_;
 
     std::string toastMsg_;
     double toastExpireTime_ = 0.0;

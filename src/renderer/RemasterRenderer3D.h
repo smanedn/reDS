@@ -54,6 +54,12 @@ public:
     bool IsFreeCamActive() const { return freeCam_.enabled; }
 
     void SetViewportAspect(float aspect) { windowAspect_ = aspect; }
+    float GetEffectiveAspect() const
+    {
+        if (!config_.display.widescreen3D) return 4.0f / 3.0f;
+        float a = config_.display.autoWindowAspect ? windowAspect_ : config_.display.aspectRatio;
+        return (a < 1.0f) ? 1.0f : (a > 3.5f ? 3.5f : a);
+    }
 
     const std::string& LastShaderError() const { return shaderError_; }
     uint32_t LastPolyCount() const { return lastPolyCount_; }

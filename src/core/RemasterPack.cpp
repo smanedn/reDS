@@ -73,13 +73,16 @@ bool RemasterPackManager::LoadPackFile(const std::string& jsonPath, RemasterPack
             out.lighting.sunAzimuth = l.value("sunAzimuth", out.lighting.sunAzimuth);
             out.lighting.sunElevation = l.value("sunElevation", out.lighting.sunElevation);
             out.lighting.shadowIntensity = l.value("shadowIntensity", out.lighting.shadowIntensity);
+            out.lighting.shadowBias = l.value("shadowBias", out.lighting.shadowBias);
             out.lighting.rimLight = l.value("rimLight", out.lighting.rimLight);
             out.lighting.rimIntensity = l.value("rimIntensity", out.lighting.rimIntensity);
             out.lighting.rimPower = l.value("rimPower", out.lighting.rimPower);
             out.lighting.bloomEnabled = l.value("bloomEnabled", out.lighting.bloomEnabled);
             out.lighting.bloomIntensity = l.value("bloomIntensity", out.lighting.bloomIntensity);
+            out.lighting.bloomThreshold = l.value("bloomThreshold", out.lighting.bloomThreshold);
             out.lighting.saturation = l.value("saturation", out.lighting.saturation);
             out.lighting.contrast = l.value("contrast", out.lighting.contrast);
+            out.lighting.brightness = l.value("brightness", out.lighting.brightness);
         }
         else
         {
@@ -212,7 +215,8 @@ bool RemasterPackManager::SavePackFromCurrentConfig(const std::string& packsDir,
                                                     const std::string& title,
                                                     const std::string& author,
                                                     const std::string& description,
-                                                    const AppConfig& config)
+                                                    const AppConfig& config,
+                                                    const AssetManager* assets)
 {
     namespace fs = std::filesystem;
     if (gameCode.empty()) return false;
@@ -221,6 +225,33 @@ bool RemasterPackManager::SavePackFromCurrentConfig(const std::string& packsDir,
     std::error_code ec;
     fs::create_directories(dir / "textures", ec);
     fs::create_directories(dir / "models", ec);
+
+    // Preserve any existing texture/model overrides if pack.json already exists
+    json existingTextures = json::object();
+    json existingModels = json::object();
+    json existingBillboards = json::object();
+    {
+        std::ifstream oldIn(dir / "pack.json");
+        if (oldIn.is_open())
+        {
+            try
+            {
+                json oldJ;
+                oldIn >> oldJ;
+                if (oldJ.contains("textures") && oldJ["textures"].is_object()) existingTextures = oldJ["textures"];
+                if (oldJ.contains("models") && oldJ["models"].is_object()) existingModels = oldJ["models"];
+                if (oldJ.contains("billboards") && oldJ["billboards"].is_object()) existingBillboards = oldJ["billboards"];
+            }
+            catch (...) {}
+        }
+    }
+    if (assets)
+    {
+        for (const auto& [h, style] : assets->GetBillboardRules())
+        {
+            existingBillboards[AssetManager::HashToHex(h)] = static_cast<int>(style);
+        }
+    }
 
     const auto& d = config.display;
     const auto& l = config.graphics.lighting;
@@ -265,14 +296,20 @@ bool RemasterPackManager::SavePackFromCurrentConfig(const std::string& packsDir,
             {"sunAzimuth", l.sunAzimuth},
             {"sunElevation", l.sunElevation},
             {"shadowIntensity", l.shadowIntensity},
+            {"shadowBias", l.shadowBias},
             {"rimLight", l.rimLight},
             {"rimIntensity", l.rimIntensity},
             {"rimPower", l.rimPower},
             {"bloomEnabled", l.bloomEnabled},
             {"bloomIntensity", l.bloomIntensity},
+            {"bloomThreshold", l.bloomThreshold},
             {"saturation", l.saturation},
-            {"contrast", l.contrast}
-        }}
+            {"contrast", l.contrast},
+            {"brightness", l.brightness}
+        }},
+        {"textures", existingTextures},
+        {"models", existingModels},
+        {"billboards", existingBillboards}
     };
 
     std::ofstream out(dir / "pack.json");
