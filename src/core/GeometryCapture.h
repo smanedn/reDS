@@ -126,6 +126,7 @@ public:
     const CapturedFrame3D& PreviousFrame() const { return prevRenderFrame_; }
     bool IsSubframe() const { return isSubframe_; }
     uint32_t FramesSinceLastFlush() const { return framesSinceFlush_; }
+    uint32_t LastFlushInterval() const { return lastFlushInterval_; }
 
     void MarkNormalSet() { currentVertexHasNormal_ = true; }
     void ClearNormalSet() { currentVertexHasNormal_ = false; }
@@ -142,6 +143,7 @@ private:
     bool currentVertexHasNormal_ = false;
     bool isSubframe_ = false;
     uint32_t framesSinceFlush_ = 0;
+    uint32_t lastFlushInterval_ = 1;
     uint64_t flushCounter_ = 0;
 
     float boxTestScaleX_ = 1.0f;

@@ -47,7 +47,7 @@ void AddSubdividedDome(std::vector<MeshVertexGPU>& out,
                 mv.normal = glm::normalize(dir);
                 // Sample across the leafy foliage region of the solid dilated bush texture
                 mv.uv = glm::vec2(0.5f + (u - 0.5f) * uvScale, 0.5f + (v - 0.5f) * uvScale);
-                float aoVert = 0.82f + 0.22f * std::clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
+                float aoVert = 0.78f + 0.20f * std::clamp(dir.y * 0.5f + 0.5f, 0.0f, 1.0f);
                 mv.color = glm::vec4(tint.r * aoVert, tint.g * aoVert, tint.b * aoVert, 1.0f);
                 return mv;
             };
@@ -150,12 +150,12 @@ bool ProceduralMeshes::Initialize()
     // Normalized to [-0.5, +0.5] unit cube so it scales directly to the replaced billboard's width/height!
     {
         std::vector<MeshVertexGPU> bush;
-        AddSubdividedDome(bush, { 0.00f,  0.04f,  0.00f}, {0.36f, 0.34f, 0.36f}, 6, 10, 0.42f, {1.02f, 1.04f, 1.00f, 1.0f});
-        AddSubdividedDome(bush, { 0.22f, -0.10f,  0.14f}, {0.26f, 0.24f, 0.26f}, 5,  8, 0.36f, {0.96f, 1.00f, 0.94f, 1.0f});
-        AddSubdividedDome(bush, {-0.22f, -0.08f,  0.12f}, {0.26f, 0.24f, 0.26f}, 5,  8, 0.36f, {0.96f, 1.00f, 0.94f, 1.0f});
-        AddSubdividedDome(bush, { 0.14f, -0.10f, -0.20f}, {0.25f, 0.23f, 0.25f}, 5,  8, 0.36f, {0.93f, 0.98f, 0.92f, 1.0f});
-        AddSubdividedDome(bush, {-0.18f, -0.10f, -0.18f}, {0.25f, 0.23f, 0.25f}, 5,  8, 0.36f, {0.93f, 0.98f, 0.92f, 1.0f});
-        AddSubdividedDome(bush, { 0.00f,  0.22f,  0.04f}, {0.24f, 0.20f, 0.24f}, 5,  8, 0.34f, {1.06f, 1.08f, 1.02f, 1.0f});
+        AddSubdividedDome(bush, { 0.00f,  0.04f,  0.00f}, {0.36f, 0.34f, 0.36f}, 6, 10, 0.42f, {0.95f, 0.98f, 0.94f, 1.0f});
+        AddSubdividedDome(bush, { 0.22f, -0.10f,  0.14f}, {0.26f, 0.24f, 0.26f}, 5,  8, 0.36f, {0.90f, 0.95f, 0.89f, 1.0f});
+        AddSubdividedDome(bush, {-0.22f, -0.08f,  0.12f}, {0.26f, 0.24f, 0.26f}, 5,  8, 0.36f, {0.90f, 0.95f, 0.89f, 1.0f});
+        AddSubdividedDome(bush, { 0.14f, -0.10f, -0.20f}, {0.25f, 0.23f, 0.25f}, 5,  8, 0.36f, {0.88f, 0.93f, 0.87f, 1.0f});
+        AddSubdividedDome(bush, {-0.18f, -0.10f, -0.18f}, {0.25f, 0.23f, 0.25f}, 5,  8, 0.36f, {0.88f, 0.93f, 0.87f, 1.0f});
+        AddSubdividedDome(bush, { 0.00f,  0.22f,  0.04f}, {0.24f, 0.20f, 0.24f}, 5,  8, 0.34f, {0.99f, 1.01f, 0.96f, 1.0f});
         bushMesh_ = UploadMesh(bush);
     }
 

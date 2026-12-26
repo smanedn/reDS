@@ -46,6 +46,7 @@ void GeometryCapture::Reset()
     currentVertexHasNormal_ = false;
     isSubframe_ = false;
     framesSinceFlush_ = 0;
+    lastFlushInterval_ = 1;
     flushCounter_ = 0;
 }
 
@@ -291,6 +292,10 @@ void GeometryCapture::OnVBlankFlush(bool flushed,
 {
     if (flushed)
     {
+        // Track how many 60Hz VBlanks elapsed since the previous 3D flush (1=60fps 3D, 2=30fps 3D, 3=20fps 3D)
+        if (flushCounter_ > 0)
+            lastFlushInterval_ = std::clamp(framesSinceFlush_ + 1u, 1u, 4u);
+
         prevRenderFrame_ = renderFrame_;
         renderFrame_ = std::move(buildFrame_);
         buildFrame_.Clear();

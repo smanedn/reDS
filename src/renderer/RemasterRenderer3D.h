@@ -68,6 +68,9 @@ public:
     const std::string& LastShaderError() const { return shaderError_; }
     uint32_t LastPolyCount() const { return lastPolyCount_; }
     uint32_t LastBillboardCount() const { return lastBillboardCount_; }
+    uint32_t LastNative3DRateHz() const { return lastNative3DRateHz_; }
+    bool LastInterpActive() const { return lastInterpActive_; }
+    int LastInterpMatchPercent() const { return lastInterpMatchPct_; }
 
 private:
     RemasterRenderer3D(AppConfig& config, AssetManager& assets);
@@ -199,6 +202,10 @@ private:
     uint32_t recent3DTopMask_ = 0xFFFFFFFFu;
     uint32_t lastPolyCount_ = 0;
     uint32_t lastBillboardCount_ = 0;
+    uint32_t lastNative3DRateHz_ = 60;
+    bool lastInterpActive_ = false;
+    int lastInterpMatchPct_ = 0;
+    float smoothedShadowRadius_ = 0.0f;
     uint64_t renderTick_ = 0;
 };
 

@@ -592,8 +592,9 @@ int RunRomTest(SDL_Window* window,
                 if (p.isShadowMask) ++smask;
                 if (p.isShadow) ++shad;
             }
-            printf("[reDS RomTest] Frame %3d | is3DTop=%d lastMainTop=%d | polys=%u (persp=%d ortho=%d trans=%d toon=%d bb=%d replaced=%u wbuf=%d smask=%d shad=%d) | dispCnt=0x%X | glErr=0x%X\n",
+            printf("[reDS RomTest] Frame %3d | is3DTop=%d lastMainTop=%d | 3D=%uHz interp=%d(%d%%) | polys=%u (persp=%d ortho=%d trans=%d toon=%d bb=%d replaced=%u wbuf=%d smask=%d shad=%d) | dispCnt=0x%X | glErr=0x%X\n",
                    f, emulator.Is3DOnTopScreen() ? 1 : 0, r->LastMainIsTop() ? 1 : 0,
+                   r->LastNative3DRateHz(), r->LastInterpActive() ? 1 : 0, r->LastInterpMatchPercent(),
                    r->LastPolyCount(), persp, ortho, trans, toon, bb, r->LastBillboardCount(), wbuf, smask, shad,
                    gf.dispCnt, glGetError());
         }
@@ -1199,6 +1200,12 @@ int main(int argc, char** argv)
                         config.display.layout = static_cast<reDS::ScreenLayoutMode>(next);
                         const char* names[5] = {"Widescreen + PiP", "Unified Dual-Screen", "Dual Side-by-Side", "Dual Stacked", "Hybrid"};
                         ui.NotifyStatus(std::string("Layout: ") + names[next]);
+                    }
+                    else if (sc == SDL_SCANCODE_F4)
+                    {
+                        config.graphics.showFpsOverlay = !config.graphics.showFpsOverlay;
+                        config.Save();
+                        ui.NotifyStatus(config.graphics.showFpsOverlay ? "Performance overlay ON" : "Performance overlay OFF");
                     }
                     else if (sc == SDL_SCANCODE_M)
                     {

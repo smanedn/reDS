@@ -593,12 +593,20 @@ void AppUI::RenderFpsBadge()
         if (config_.graphics.showFpsOverlay)
         {
             auto* r = emulator_.GetRenderer();
-            ImGui::Text("%.1f FPS | %ux%u | %u polys | %u 3D props",
+            uint32_t native3D = r ? r->LastNative3DRateHz() : 60u;
+            bool interpOn = r && r->LastInterpActive();
+            char rateBuf[48];
+            if (interpOn)
+                std::snprintf(rateBuf, sizeof(rateBuf), "3D %u->60 FPS (%d%%)", native3D, r->LastInterpMatchPercent());
+            else
+                std::snprintf(rateBuf, sizeof(rateBuf), "3D %u FPS", native3D);
+
+            ImGui::Text("%.1f FPS | %s | %ux%u | %u polys",
                         emulator_.CurrentFps(),
+                        rateBuf,
                         r ? r->GetInternalWidth() : 0,
                         r ? r->GetInternalHeight() : 0,
-                        r ? r->LastPolyCount() : 0,
-                        r ? r->LastBillboardCount() : 0);
+                        r ? r->LastPolyCount() : 0);
         }
     }
     ImGui::End();
