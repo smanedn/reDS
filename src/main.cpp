@@ -30,6 +30,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -724,8 +725,9 @@ int RunVerifyAll(SDL_Window* window,
     config.display.layout = origLayout;
     printf("[reDS VerifyAll]   PASS: All 5 layouts rendered & 16:9 touch mapping exact!\n");
 
-    // 3. Verify all 10 UI Tabs (Light + Dark) & Live Lighting Drawer (F1)!
-    printf("[reDS VerifyAll] 3. Testing all 10 UI Tabs (Light + Dark) & Live Lighting Drawer...\n");
+    // 3. Verify all 10 UI Tabs (Light + Dark), Koji In-Game Overlay & Live Lighting Drawer (F1)!
+    printf("[reDS VerifyAll] 3. Testing all 10 UI Tabs (Light + Dark), Koji Overlay & Live Lighting Drawer...\n");
+    reDS::UI::SetCursorPalette(config.uiCursorColor);
     for (int theme = 0; theme < 2; ++theme)
     {
         reDS::UI::ApplyTheme(theme == 1);
@@ -746,15 +748,38 @@ int RunVerifyAll(SDL_Window* window,
             ImGui::Render();
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
-            if (theme == 0 && (ti == 0 || ti == 1 || ti == 4 || ti == 9))
+            if (theme == 0 && (ti == 0 || ti == 1 || ti == 4 || ti == 8 || ti == 9))
             {
                 char fname[64];
                 std::snprintf(fname, sizeof(fname), "ui_light_tab%d.png", ti);
                 saveWindowPNG(fname);
             }
-            if (theme == 1 && ti == 4)
-                saveWindowPNG("ui_dark_tab4.png");
+            if (theme == 1 && (ti == 0 || ti == 4))
+            {
+                char fname[64];
+                std::snprintf(fname, sizeof(fname), "ui_dark_tab%d.png", ti);
+                saveWindowPNG(fname);
+            }
         }
+    }
+    // Koji In-Game Quick Pause Overlay + Flyout over live 3D game!
+    reDS::UI::ApplyTheme(false);
+    {
+        glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        glViewport(0, 0, winW, winH);
+        glClearColor(0.05f, 0.06f, 0.08f, 1.0f);
+        glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+        compositor.RenderViewport(*r, config, emulator.Is3DOnTopScreen(),
+                                  winW, winH, 0, 0, static_cast<float>(winW), static_cast<float>(winH));
+        ImGui_ImplOpenGL3_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+        ui.SetMenuOpen(true);
+        ui.SetInGameQuickMenu(true);
+        ui.Render(winW, winH);
+        ImGui::Render();
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
+        saveWindowPNG("ui_koji_ingame_overlay.png");
     }
     // Live Lighting Drawer (F1) beside live 3D game!
     reDS::UI::ApplyTheme(false);
@@ -994,6 +1019,7 @@ int main(int argc, char** argv)
         }
     }
     reDS::UI::ApplyTheme(config.darkTheme);
+    reDS::UI::SetCursorPalette(config.uiCursorColor);
     SDL_GL_SetSwapInterval(config.graphics.vsync ? 1 : 0);
 
     reDS::AssetManager assets;
@@ -1429,6 +1455,43 @@ int main(int argc, char** argv)
             compositor.RenderViewport(*emulator.GetRenderer(), config,
                                       emulator.Is3DOnTopScreen(),
                                       winW, winH, vpX, vpY, vpW, vpH);
+
+            // Handle one-click Screenshot capture requested from Koji In-Game Overlay
+            if (ui.ConsumeScreenshotRequest())
+            {
+                int rw = 0, rh = 0;
+                if (compositor.ReadViewportRGBA(winH, readbackRGBA, rw, rh))
+                {
+                    std::vector<uint8_t> flipped(readbackRGBA.size());
+                    size_t rowBytes = static_cast<size_t>(rw) * 4;
+                    for (int y = 0; y < rh; ++y)
+                        std::memcpy(flipped.data() + y * rowBytes,
+                                    readbackRGBA.data() + (rh - 1 - y) * rowBytes, rowBytes);
+
+                    namespace fs = std::filesystem;
+                    std::string code = emulator.CurrentGameCode().empty() ? "reDS" : emulator.CurrentGameCode();
+                    fs::path shotDir = fs::u8path(config.dumpsDir) / code / "screenshots";
+                    std::error_code ec;
+                    fs::create_directories(shotDir, ec);
+
+                    std::time_t now = std::time(nullptr);
+                    std::tm tmv{};
+#ifdef _WIN32
+                    localtime_s(&tmv, &now);
+#else
+                    localtime_r(&now, &tmv);
+#endif
+                    char fname[64];
+                    std::snprintf(fname, sizeof(fname), "shot_%04d%02d%02d_%02d%02d%02d.png",
+                                  tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                                  tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+                    fs::path outPath = shotDir / fname;
+                    if (stbi_write_png(outPath.string().c_str(), rw, rh, 4, flipped.data(), rw * 4))
+                        ui.NotifyStatus(std::string("Saved screenshot: ") + fname);
+                    else
+                        ui.NotifyStatus("Failed to save screenshot");
+                }
+            }
 
             // Feed ffmpeg MP4 export directly from clean rendered viewport (before ImGui overlay!)
             if (clips.IsExporting())

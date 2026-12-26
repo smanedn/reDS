@@ -1,5 +1,6 @@
 #include "core/Config.h"
 
+#include <algorithm>
 #include <SDL.h>
 #include <fstream>
 #include <nlohmann/json.hpp>
@@ -52,6 +53,7 @@ bool AppConfig::Load(const std::string& path)
         autoLoadRemasterPack = j.value("autoLoadRemasterPack", autoLoadRemasterPack);
         saveResumeOnExit = j.value("saveResumeOnExit", saveResumeOnExit);
         darkTheme = j.value("darkTheme", darkTheme);
+        uiCursorColor = std::clamp(j.value("uiCursorColor", uiCursorColor), 0, 3);
 
         if (j.contains("display"))
         {
@@ -164,6 +166,7 @@ bool AppConfig::Save(const std::string& path) const
     j["autoLoadRemasterPack"] = autoLoadRemasterPack;
     j["saveResumeOnExit"] = saveResumeOnExit;
     j["darkTheme"] = darkTheme;
+    j["uiCursorColor"] = uiCursorColor;
 
     j["display"] = {
         {"layout", static_cast<int>(display.layout)},
