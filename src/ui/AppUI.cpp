@@ -545,8 +545,10 @@ void AppUI::RenderTabGames(float bodyW, float bodyH)
 
             ImGui::SetCursorScreenPos(cmin);
             ImGui::PushID(i);
+            ImGui::SetNextItemAllowOverlap();
             bool cardClicked = ImGui::InvisibleButton("##gameCardHit", ImVec2(cardW, cardH));
             bool cardHovered = ImGui::IsItemHovered();
+            bool cardDblClicked = cardHovered && ImGui::IsMouseDoubleClicked(0);
             ImGui::PopID();
 
             // Card container with crisp border (1.6px solid blue for Running, hairline gray for others!)
@@ -682,7 +684,7 @@ void AppUI::RenderTabGames(float bodyW, float bodyH)
                 dl->AddText(fBold, 13.0f, ImVec2(tx0 + 14.0f, bmin.y + (bh - ps.y) * 0.5f),
                             IM_COL32(255, 255, 255, 255), "Play");
 
-                if (playClicked)
+                if (playClicked || cardDblClicked)
                 {
                     selectedGameIdx_ = i;
                     if (emulator_.LoadROM(g.romPath))
@@ -690,6 +692,10 @@ void AppUI::RenderTabGames(float bodyW, float bodyH)
                         config_.Save();
                         menuOpen_ = false;
                         NotifyStatus("Launched " + g.title);
+                    }
+                    else
+                    {
+                        NotifyStatus("Failed to load ROM");
                     }
                 }
                 else if (cardClicked)
