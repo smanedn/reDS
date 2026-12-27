@@ -22,6 +22,7 @@ struct TrackedObject
     glm::vec3 boundsMax{0.0f};
     uint32_t polyCount = 0;
     bool matchedPrev = false;
+    bool exactPolyCountMatch = false;
     std::vector<uint32_t> polyIndices;
 };
 
@@ -33,6 +34,9 @@ public:
 
     // Returns object-level prev->cur translation delta for the polygon at polyIdx (if tracked & matched).
     bool GetPolyObjectDelta(size_t polyIdx, glm::vec3& outPrevToCurDelta) const;
+
+    // Returns object index, prev->cur translation delta, and exact polyCount match flag.
+    bool GetPolyObjectInfo(size_t polyIdx, int32_t& outObjIdx, glm::vec3& outPrevToCurDelta, bool& outExactPolyCount) const;
 
     uint32_t TrackedObjectCount() const { return static_cast<uint32_t>(curObjects_.size()); }
     uint32_t MatchedObjectCount() const { return matchedCount_; }

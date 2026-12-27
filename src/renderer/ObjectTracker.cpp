@@ -148,6 +148,7 @@ void ObjectTracker::TrackFrame(const CapturedFrame3D& curFrame, float focusZ)
             cur.prevCentroid = prev.centroid;
             cur.velocity = cur.centroid - prev.centroid;
             cur.matchedPrev = true;
+            cur.exactPolyCountMatch = (prev.polyCount == cur.polyCount);
             ++matchedCount_;
         }
     }
@@ -164,6 +165,22 @@ bool ObjectTracker::GetPolyObjectDelta(size_t polyIdx, glm::vec3& outPrevToCurDe
     if (!obj.matchedPrev)
         return false;
     outPrevToCurDelta = obj.velocity;
+    return true;
+}
+
+bool ObjectTracker::GetPolyObjectInfo(size_t polyIdx, int32_t& outObjIdx, glm::vec3& outPrevToCurDelta, bool& outExactPolyCount) const
+{
+    if (polyIdx >= polyToObject_.size())
+        return false;
+    int32_t oi = polyToObject_[polyIdx];
+    if (oi < 0 || static_cast<size_t>(oi) >= curObjects_.size())
+        return false;
+    const auto& obj = curObjects_[oi];
+    if (!obj.matchedPrev)
+        return false;
+    outObjIdx = oi;
+    outPrevToCurDelta = obj.velocity;
+    outExactPolyCount = obj.exactPolyCountMatch;
     return true;
 }
 

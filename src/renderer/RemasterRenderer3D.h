@@ -99,6 +99,7 @@ private:
         bool depthEqual = false;
         bool transDepthWrite = false;
         bool isDistant = false;
+        bool castsShadow = true;
         uint8_t polyID = 0;
         glm::mat4 projMatrix{1.0f};
     };
@@ -145,8 +146,8 @@ private:
     int width3D_ = 0;
     int height3D_ = 0;
 
-    // Shadow Map (2048x2048)
-    static constexpr int kShadowMapSize = 2048;
+    // Shadow Map (4096x4096 for crisp, stable wide 16:9 shadows)
+    static constexpr int kShadowMapSize = 4096;
     GLuint shadowFBO_ = 0;
     GLuint shadowDepthTex_ = 0;
 
@@ -209,6 +210,8 @@ private:
     bool lastInterpActive_ = false;
     int lastInterpMatchPct_ = 0;
     float smoothedShadowRadius_ = 0.0f;
+    float smoothedShadowCenterY_ = 0.0f;
+    bool hasSmoothedShadowCenterY_ = false;
     ObjectTracker objectTracker_{};
     glm::mat4 smoothedWorldToViewRot_{1.0f};
     bool hasSmoothedWorldRot_ = false;

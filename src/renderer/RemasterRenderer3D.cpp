@@ -497,7 +497,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     // 1. Boundary-Aware Crease-Aware Vertex Welding + Temporally Stable Per-Vertex AO!
     struct NormalBucket
     {
-        std::array<glm::vec3, 8> normals{};
+        std::array<glm::vec3, 8> smoothNormals{};
+        std::array<glm::vec3, 8> faceNormals{};
         uint8_t count = 0;
         glm::vec3 pos{0.0f};
         glm::vec3 unifiedNormal{0.0f, 1.0f, 0.0f};
@@ -506,15 +507,20 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         float vertexAO = 1.0f;
         bool isSmooth = false;
         bool isBoundary = false;
-        void Add(const glm::vec3& p, const glm::vec3& n, const glm::vec3& triCentroid)
+        void Add(const glm::vec3& p, const glm::vec3& smoothN, const glm::vec3& faceN, const glm::vec3& triCentroid)
         {
             if (count == 0) pos = p;
-            if (count < 8) normals[count++] = n;
+            if (count < 8)
+            {
+                smoothNormals[count] = smoothN;
+                faceNormals[count] = faceN;
+                ++count;
+            }
             glm::vec3 d = triCentroid - p;
             float len = glm::length(d);
             if (len > 1e-4f)
             {
-                concavitySum += glm::dot(d / len, n);
+                concavitySum += glm::dot(d / len, faceN);
                 ++concavityCount;
             }
         }
@@ -523,21 +529,31 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             if (count < 2)
             {
                 isSmooth = false;
-                unifiedNormal = (count == 1) ? normals[0] : glm::vec3(0.0f, 1.0f, 0.0f);
+                unifiedNormal = (count == 1) ? smoothNormals[0] : glm::vec3(0.0f, 1.0f, 0.0f);
+                vertexAO = 1.0f;
                 return;
             }
-            float minDot = 1.0f;
+            float minFaceDot = 1.0f;
             glm::vec3 sum(0.0f);
             for (uint8_t i = 0; i < count; ++i)
             {
-                sum += normals[i];
+                sum += smoothNormals[i];
                 for (uint8_t j = i + 1; j < count; ++j)
-                    minDot = std::min(minDot, glm::dot(normals[i], normals[j]));
+                    minFaceDot = std::min(minFaceDot, glm::dot(faceNormals[i], faceNormals[j]));
             }
             float len = glm::length(sum);
-            unifiedNormal = (len > 1e-5f) ? (sum / len) : normals[0];
+            unifiedNormal = (len > 1e-5f) ? (sum / len) : smoothNormals[0];
             // Smooth ONLY closed interior vertices with gentle curvature (pin open boundary edges & sharp creases!)
-            isSmooth = !isBoundary && (minDot >= 0.45f) && (minDot < 0.999f);
+            isSmooth = !isBoundary && (minFaceDot >= 0.45f) && (minFaceDot < 0.999f);
+
+            // Purely topological analytical Vertex AO: flat/coplanar terrain/water/path vertices ALWAYS get 1.0.
+            vertexAO = 1.0f;
+            if (concavityCount >= 2 && minFaceDot < 0.92f)
+            {
+                float avgConc = concavitySum / static_cast<float>(concavityCount);
+                if (avgConc > 0.14f)
+                    vertexAO = std::clamp(1.0f - (avgConc - 0.14f) * 0.55f, 0.76f, 1.0f);
+            }
         }
     };
     const auto& lightCfg = config_.graphics.lighting;
@@ -562,7 +578,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
                 keys[i] = MakeWeldKey(poly.verts[i].viewPos);
-                smoothNormalMap[keys[i]].Add(poly.verts[i].viewPos, poly.faceNormal, centroid);
+                const glm::vec3 smoothN = poly.verts[i].hasExplicitNormal ? poly.verts[i].viewNormal : poly.faceNormal;
+                smoothNormalMap[keys[i]].Add(poly.verts[i].viewPos, smoothN, poly.faceNormal, centroid);
             }
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
@@ -613,11 +630,14 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     // Extract the dominant world-to-view camera rotation from static opaque terrain geometry so
     // BOTH 3D replacement bushes AND world-space sun shadows stay locked to the real world!
     glm::mat4 worldToViewRot(1.0f);
+    glm::vec3 worldAnchorView(0.0f);
+    bool hasWorldAnchor = false;
     if (config_.graphics.useEnhancedRenderer && (lightCfg.billboardModels || lightCfg.sunShadows))
     {
         struct RotCandidate
         {
             glm::mat3 basis;
+            glm::vec3 anchorTrans{0.0f};
             uint32_t count = 0;
         };
         std::unordered_map<uint64_t, RotCandidate> rotVotes;
@@ -646,21 +666,52 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             uint64_t key = (q(rx.x)) | (q(rx.y) << 16) | (q(ry.y) << 32) | (q(ry.z) << 48);
             auto& entry = rotVotes[key];
             if (entry.count == 0)
+            {
                 entry.basis = glm::mat3(rx, ry, rz);
+                entry.anchorTrans = glm::vec3(poly.posMatrix[3]);
+            }
             entry.count++;
         }
         uint32_t bestCount = 0;
+        const RotCandidate* chosenCand = nullptr;
         for (const auto& [k, cand] : rotVotes)
         {
             if (cand.count > bestCount)
             {
                 bestCount = cand.count;
-                worldToViewRot = glm::mat4(cand.basis);
+                chosenCand = &cand;
             }
         }
-        // Temporal stability: gently smooth worldToViewRot on small camera jitter, snap on real camera cuts!
-        if (bestCount > 0)
+        // Sticky candidate selection prevents rotating props/NPCs from hijacking worldToViewRot
+        if (hasSmoothedWorldRot_ && bestCount > 0)
         {
+            glm::vec3 px = glm::vec3(smoothedWorldToViewRot_[0]);
+            glm::vec3 py = glm::vec3(smoothedWorldToViewRot_[1]);
+            uint32_t stickyThreshold = (bestCount * 35u) / 100u;
+            uint32_t bestStickyCount = 0;
+            const RotCandidate* stickyCand = nullptr;
+            for (const auto& [k, cand] : rotVotes)
+            {
+                if (cand.count >= stickyThreshold &&
+                    glm::dot(cand.basis[0], px) > 0.995f &&
+                    glm::dot(cand.basis[1], py) > 0.995f)
+                {
+                    if (cand.count > bestStickyCount)
+                    {
+                        bestStickyCount = cand.count;
+                        stickyCand = &cand;
+                    }
+                }
+            }
+            if (stickyCand)
+                chosenCand = stickyCand;
+        }
+        // Temporal stability: gently smooth worldToViewRot on small camera jitter, snap on real camera cuts!
+        if (chosenCand && bestCount > 0)
+        {
+            worldToViewRot = glm::mat4(chosenCand->basis);
+            worldAnchorView = chosenCand->anchorTrans;
+            hasWorldAnchor = true;
             if (hasSmoothedWorldRot_)
             {
                 glm::vec3 cx = glm::vec3(worldToViewRot[0]);
@@ -717,6 +768,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         smoothedFocusZ_ = smoothedFocusZ_ * 0.88f + rawFocusZ * 0.12f;
     float focusZ = smoothedFocusZ_;
     float skyCutoffZ = std::max(focusZ * 2.2f, 18.0f);
+    glm::mat4 wsProj = AdjustProjectionForWidescreen(frame.mainProjMatrix, frame.hasPerspectiveGeometry);
+    float wsHalfW = focusZ / std::max(std::fabs(wsProj[0][0]), 0.35f);
+    float wsHalfH = focusZ / std::max(std::fabs(wsProj[1][1]), 0.35f);
 
     // Update Object Tracking Engine once per flushed 3D frame
     if (config_.graphics.objectTracking && frame.frameIndex != lastTrackedFrameIndex_)
@@ -725,71 +779,14 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         lastTrackedFrameIndex_ = frame.frameIndex;
     }
 
-    // Finalize temporally stable Per-Vertex AO using concavity + 3x3x3 neighborhood spatial grid
-    if (config_.graphics.useEnhancedRenderer && lightCfg.vertexAO && !smoothNormalMap.empty())
+    // Build vertex-coherent 60 FPS motion map over prevFrame.polygons (watertight across shared vertices!)
+    struct VertMotion
     {
-        const float cellSize = std::clamp(focusZ * 0.055f, 0.25f, 1.5f);
-        const float radius = cellSize * 1.6f;
-        const float invCell = 1.0f / cellSize;
-        auto makeCellKey = [invCell](const glm::vec3& p) -> QuantizedPosKey {
-            return {
-                static_cast<int32_t>(std::floor(p.x * invCell)),
-                static_cast<int32_t>(std::floor(p.y * invCell)),
-                static_cast<int32_t>(std::floor(p.z * invCell))
-            };
-        };
-
-        std::unordered_map<QuantizedPosKey, std::vector<const NormalBucket*>, QuantizedPosHash> grid;
-        grid.reserve(smoothNormalMap.size());
-        for (const auto& [k, b] : smoothNormalMap)
-            grid[makeCellKey(b.pos)].push_back(&b);
-
-        for (auto& [k, b] : smoothNormalMap)
-        {
-            float concavityAO = 1.0f;
-            if (b.concavityCount > 0)
-            {
-                float avgConc = b.concavitySum / static_cast<float>(b.concavityCount);
-                concavityAO = std::clamp(1.0f - std::max(0.0f, avgConc) * 1.15f, 0.45f, 1.0f);
-            }
-
-            QuantizedPosKey ck = makeCellKey(b.pos);
-            float occ = 0.0f;
-            uint32_t samples = 0;
-            for (int dz = -1; dz <= 1; ++dz)
-            {
-                for (int dy = -1; dy <= 1; ++dy)
-                {
-                    for (int dx = -1; dx <= 1; ++dx)
-                    {
-                        QuantizedPosKey nk{ck.x + dx, ck.y + dy, ck.z + dz};
-                        auto git = grid.find(nk);
-                        if (git == grid.end()) continue;
-                        for (const NormalBucket* nb : git->second)
-                        {
-                            if (nb == &b) continue;
-                            glm::vec3 diff = nb->pos - b.pos;
-                            float dist = glm::length(diff);
-                            if (dist < 0.02f || dist > radius) continue;
-                            float nd = glm::dot(diff / dist, b.unifiedNormal);
-                            if (nd > 0.18f)
-                            {
-                                occ += (nd - 0.18f) * (1.0f - dist / radius);
-                                if (++samples >= 12) break;
-                            }
-                        }
-                        if (samples >= 12) break;
-                    }
-                    if (samples >= 12) break;
-                }
-                if (samples >= 12) break;
-            }
-            float hemiAO = std::clamp(1.0f - occ * 0.28f, 0.42f, 1.0f);
-            b.vertexAO = std::min(concavityAO, hemiAO);
-        }
-    }
-
-    // Build fast UV+material spatial index over prevFrame.polygons for polygon-count-independent 60 FPS interpolation!
+        glm::vec3 deltaSum{0.0f};
+        uint32_t count = 0;
+        glm::vec3 firstDelta{0.0f};
+        bool conflicted = false;
+    };
     auto makePolyMatchKey = [](const CapturedPolygon& p) -> uint64_t {
         uint64_t h = p.meshGroupHash;
         h ^= static_cast<uint64_t>(p.numVerts) * 0x9e3779b97f4a7c15ULL;
@@ -803,12 +800,14 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         }
         return h;
     };
-    float maxInterpDisp = std::clamp(focusZ * 0.045f, 0.45f, 1.45f);
+    float maxInterpDisp = std::clamp(focusZ * 0.032f, 0.30f, 0.95f);
     std::unordered_map<uint64_t, std::vector<uint32_t>> prevPolyBuckets;
     std::unordered_map<uint64_t, std::vector<uint32_t>> prevBillboardBuckets;
+    std::unordered_map<QuantizedPosKey, VertMotion, QuantizedPosHash> vertMotionMap;
     if (doInterp)
     {
         prevPolyBuckets.reserve(prevFrame.polygons.size());
+        vertMotionMap.reserve(frame.polygons.size() * 3);
         for (uint32_t i = 0; i < static_cast<uint32_t>(prevFrame.polygons.size()); ++i)
         {
             const auto& pp = prevFrame.polygons[i];
@@ -819,6 +818,249 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 prevBillboardBuckets[bk].push_back(i);
             }
             prevPolyBuckets[makePolyMatchKey(pp)].push_back(i);
+        }
+
+        // Stage 1: strict polygon-to-polygon matching populating shared welded vertex deltas
+        auto validatePrev = [&](const CapturedPolygon& poly, const CapturedPolygon& prevPoly, float& outMaxD) -> bool {
+            if (prevPoly.numVerts != poly.numVerts ||
+                prevPoly.meshGroupHash != poly.meshGroupHash ||
+                prevPoly.texParam != poly.texParam ||
+                prevPoly.texPalette != poly.texPalette ||
+                prevPoly.attr != poly.attr ||
+                prevPoly.isPerspective != poly.isPerspective)
+                return false;
+            if (glm::dot(poly.faceNormal, prevPoly.faceNormal) <= 0.85f)
+                return false;
+
+            glm::vec3 cDisp(0.0f);
+            for (uint32_t k = 0; k < poly.numVerts; ++k)
+                cDisp += (poly.verts[k].viewPos - prevPoly.verts[k].viewPos);
+            cDisp /= std::max<uint32_t>(poly.numVerts, 1u);
+
+            float md = 0.0f;
+            for (uint32_t k = 0; k < poly.numVerts; ++k)
+            {
+                const auto& sv = poly.verts[k];
+                const auto& pv = prevPoly.verts[k];
+                if (glm::length(sv.texCoord - pv.texCoord) > 0.15f)
+                    return false;
+                glm::vec3 vd = sv.viewPos - pv.viewPos;
+                float d = glm::length(vd);
+                if (d > maxInterpDisp)
+                    return false;
+                if (glm::length(vd - cDisp) > maxInterpDisp * 0.30f + 0.04f)
+                    return false;
+                md = std::max(md, d);
+                uint32_t kn = (k + 1) % poly.numVerts;
+                float curEdge = glm::length(poly.verts[kn].viewPos - sv.viewPos);
+                float prevEdge = glm::length(prevPoly.verts[kn].viewPos - pv.viewPos);
+                if (curEdge > 1e-4f && prevEdge > 1e-4f)
+                {
+                    float ratio = curEdge / prevEdge;
+                    if (ratio < 0.88f || ratio > 1.14f)
+                        return false;
+                }
+            }
+            outMaxD = md;
+            return true;
+        };
+
+        for (size_t pi = 0; pi < frame.polygons.size(); ++pi)
+        {
+            const auto& poly = frame.polygons[pi];
+            if (!poly.isPerspective || poly.isShadowMask || poly.isShadow || poly.isBillboardCandidate)
+                continue;
+
+            const CapturedPolygon* matchedPrevPoly = nullptr;
+            float fastD = 0.0f;
+            if (pi < prevFrame.polygons.size() && validatePrev(poly, prevFrame.polygons[pi], fastD))
+            {
+                matchedPrevPoly = &prevFrame.polygons[pi];
+            }
+            else
+            {
+                auto it = prevPolyBuckets.find(makePolyMatchKey(poly));
+                if (it != prevPolyBuckets.end())
+                {
+                    float bestD = maxInterpDisp;
+                    for (uint32_t prevIdx : it->second)
+                    {
+                        float candD = 0.0f;
+                        if (validatePrev(poly, prevFrame.polygons[prevIdx], candD) && candD < bestD)
+                        {
+                            bestD = candD;
+                            matchedPrevPoly = &prevFrame.polygons[prevIdx];
+                        }
+                    }
+                }
+            }
+
+            if (matchedPrevPoly)
+            {
+                for (uint32_t k = 0; k < poly.numVerts; ++k)
+                {
+                    QuantizedPosKey key = MakeWeldKey(poly.verts[k].viewPos);
+                    glm::vec3 d = poly.verts[k].viewPos - matchedPrevPoly->verts[k].viewPos;
+                    auto& vm = vertMotionMap[key];
+                    if (vm.count == 0)
+                        vm.firstDelta = d;
+                    else if (glm::length(d - vm.firstDelta) > 0.08f)
+                        vm.conflicted = true;
+                    vm.deltaSum += d;
+                    ++vm.count;
+                }
+            }
+        }
+
+        // 2-pass neighbor propagation for small unmatched holes on moving meshes
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            std::unordered_map<QuantizedPosKey, VertMotion, QuantizedPosHash> propMap;
+            for (const auto& poly : frame.polygons)
+            {
+                if (!poly.isPerspective || poly.isShadowMask || poly.isShadow || poly.isBillboardCandidate)
+                    continue;
+                uint32_t cleanCount = 0;
+                uint32_t unmatchedCount = 0;
+                glm::vec3 refDelta(0.0f);
+                glm::vec3 avgSum(0.0f);
+                bool agree = true;
+                for (uint32_t k = 0; k < poly.numVerts; ++k)
+                {
+                    auto it = vertMotionMap.find(MakeWeldKey(poly.verts[k].viewPos));
+                    if (it == vertMotionMap.end() || it->second.count == 0)
+                    {
+                        ++unmatchedCount;
+                    }
+                    else if (!it->second.conflicted)
+                    {
+                        glm::vec3 d = it->second.deltaSum / static_cast<float>(it->second.count);
+                        if (cleanCount == 0)
+                            refDelta = d;
+                        else if (glm::length(d - refDelta) > 0.10f)
+                            agree = false;
+                        avgSum += d;
+                        ++cleanCount;
+                    }
+                }
+                if (agree && cleanCount > 0 && unmatchedCount > 0)
+                {
+                    glm::vec3 propDelta = avgSum / static_cast<float>(cleanCount);
+                    for (uint32_t k = 0; k < poly.numVerts; ++k)
+                    {
+                        QuantizedPosKey key = MakeWeldKey(poly.verts[k].viewPos);
+                        auto it = vertMotionMap.find(key);
+                        if (it == vertMotionMap.end() || it->second.count == 0)
+                        {
+                            auto& pm = propMap[key];
+                            if (pm.count == 0)
+                                pm.firstDelta = propDelta;
+                            else if (glm::length(propDelta - pm.firstDelta) > 0.08f)
+                                pm.conflicted = true;
+                            pm.deltaSum += propDelta;
+                            ++pm.count;
+                        }
+                    }
+                }
+            }
+            for (const auto& [k, pm] : propMap)
+            {
+                if (!pm.conflicted && pm.count > 0)
+                    vertMotionMap[k] = pm;
+            }
+        }
+
+        // Strict isolated Stage-2 ObjectTracker rigid fallback
+        if (config_.graphics.objectTracking)
+        {
+            std::unordered_set<int32_t> objectsWithStage1;
+            for (size_t pi = 0; pi < frame.polygons.size(); ++pi)
+            {
+                const auto& poly = frame.polygons[pi];
+                if (!poly.isPerspective || poly.isShadowMask || poly.isShadow || poly.isBillboardCandidate)
+                    continue;
+                int32_t objIdx = -1;
+                glm::vec3 objDelta(0.0f);
+                bool exactPolyCount = false;
+                if (!objectTracker_.GetPolyObjectInfo(pi, objIdx, objDelta, exactPolyCount))
+                    continue;
+                for (uint32_t k = 0; k < poly.numVerts; ++k)
+                {
+                    if (vertMotionMap.find(MakeWeldKey(poly.verts[k].viewPos)) != vertMotionMap.end())
+                    {
+                        objectsWithStage1.insert(objIdx);
+                        break;
+                    }
+                }
+            }
+
+            std::unordered_map<QuantizedPosKey, VertMotion, QuantizedPosHash> stage2MotionMap;
+            for (size_t pi = 0; pi < frame.polygons.size(); ++pi)
+            {
+                const auto& poly = frame.polygons[pi];
+                if (!poly.isPerspective || poly.isShadowMask || poly.isShadow || poly.isBillboardCandidate)
+                    continue;
+                int32_t objIdx = -1;
+                glm::vec3 objDelta(0.0f);
+                bool exactPolyCount = false;
+                if (!objectTracker_.GetPolyObjectInfo(pi, objIdx, objDelta, exactPolyCount))
+                    continue;
+                if (!exactPolyCount || glm::length(objDelta) >= maxInterpDisp)
+                    continue;
+                if (objectsWithStage1.find(objIdx) != objectsWithStage1.end())
+                    continue;
+
+                for (uint32_t k = 0; k < poly.numVerts; ++k)
+                {
+                    QuantizedPosKey key = MakeWeldKey(poly.verts[k].viewPos);
+                    auto& sm = stage2MotionMap[key];
+                    if (sm.count == 0)
+                        sm.firstDelta = objDelta;
+                    else if (glm::length(objDelta - sm.firstDelta) > 0.05f)
+                        sm.conflicted = true;
+                    sm.deltaSum += objDelta;
+                    ++sm.count;
+                }
+            }
+
+            for (const auto& [k, sm] : stage2MotionMap)
+            {
+                if (!sm.conflicted && sm.count > 0 && vertMotionMap.find(k) == vertMotionMap.end())
+                    vertMotionMap[k] = sm;
+            }
+        }
+
+        // Crack-proof conflict clearing (2 passes): every polygon either interpolates ALL vertices
+        // coherently via the exact same welded vertex delta, or NONE of its vertices!
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            std::vector<QuantizedPosKey> toInvalidate;
+            for (const auto& poly : frame.polygons)
+            {
+                if (!poly.isPerspective || poly.isShadowMask || poly.isShadow || poly.isBillboardCandidate)
+                    continue;
+                bool hasValid = false;
+                bool hasMissingOrConflict = false;
+                for (uint32_t k = 0; k < poly.numVerts; ++k)
+                {
+                    auto it = vertMotionMap.find(MakeWeldKey(poly.verts[k].viewPos));
+                    if (it != vertMotionMap.end() && it->second.count > 0 && !it->second.conflicted)
+                        hasValid = true;
+                    else
+                        hasMissingOrConflict = true;
+                }
+                if (hasValid && hasMissingOrConflict)
+                {
+                    for (uint32_t k = 0; k < poly.numVerts; ++k)
+                        toInvalidate.push_back(MakeWeldKey(poly.verts[k].viewPos));
+                }
+            }
+            for (const auto& key : toInvalidate)
+            {
+                auto it = vertMotionMap.find(key);
+                if (it != vertMotionMap.end())
+                    it->second.conflicted = true;
+            }
         }
     }
     uint32_t interpCheckedCount = 0;
@@ -855,7 +1097,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             poly.isPerspective && poly.translucent)
         {
             glm::vec3 worldUp = glm::vec3(worldToViewRot[1]);
-            if (std::fabs(glm::dot(poly.faceNormal, worldUp)) > 0.86f)
+            float upDot = std::fabs(glm::dot(poly.faceNormal, worldUp));
+            if (upDot > 0.72f)
             {
                 glm::vec3 bMin = poly.verts[0].viewPos;
                 glm::vec3 bMax = poly.verts[0].viewPos;
@@ -866,26 +1109,23 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 }
                 glm::vec3 ext = bMax - bMin;
                 float maxExt = std::max({ext.x, ext.y, ext.z});
-                if (maxExt < focusZ * 0.45f)
+                bool isBlobTex = (texFmt != 0) && (maxExt < focusZ * 0.70f) && assets_.IsTextureBlobShadow(texHash);
+                bool isUntexDarkBlob = false;
+                if (texFmt == 0 && upDot > 0.86f && maxExt < focusZ * 0.45f)
                 {
-                    bool isBlobTex = (texFmt != 0) && assets_.IsTextureBlobShadow(texHash);
-                    bool isUntexDarkBlob = false;
-                    if (texFmt == 0)
+                    float maxRgb = 0.0f;
+                    float avgA = 0.0f;
+                    for (uint32_t i = 0; i < poly.numVerts; ++i)
                     {
-                        float maxRgb = 0.0f;
-                        float avgA = 0.0f;
-                        for (uint32_t i = 0; i < poly.numVerts; ++i)
-                        {
-                            const auto& c = poly.verts[i].color;
-                            maxRgb = std::max({maxRgb, c.r, c.g, c.b});
-                            avgA += c.a;
-                        }
-                        avgA /= std::max<uint32_t>(poly.numVerts, 1u);
-                        isUntexDarkBlob = (maxRgb <= 0.20f && avgA < 0.94f);
+                        const auto& c = poly.verts[i].color;
+                        maxRgb = std::max({maxRgb, c.r, c.g, c.b});
+                        avgA += c.a;
                     }
-                    if (isBlobTex || isUntexDarkBlob)
-                        continue;
+                    avgA /= std::max<uint32_t>(poly.numVerts, 1u);
+                    isUntexDarkBlob = (maxRgb <= 0.20f && avgA < 0.94f);
                 }
+                if (isBlobTex || isUntexDarkBlob)
+                    continue;
             }
         }
 
@@ -903,8 +1143,8 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             polyIsDistant = (polyMinAbsZ > skyCutoffZ);
 
             float boundLimitZ = std::min(skyCutoffZ, focusZ * 1.75f);
-            float boundLimitX = std::max(focusZ * 0.95f, 12.0f);
-            float boundLimitY = std::max(focusZ * 0.85f, 10.0f);
+            float boundLimitX = std::max(wsHalfW * 1.65f, 16.0f);
+            float boundLimitY = std::max(wsHalfH * 1.65f, 14.0f);
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
                 const glm::vec3& p = poly.verts[i].viewPos;
@@ -1060,94 +1300,36 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         float invW = (texFmt != 0 && dsW > 0) ? (1.0f / static_cast<float>(dsW)) : 1.0f;
         float invH = (texFmt != 0 && dsH > 0) ? (1.0f / static_cast<float>(dsH)) : 1.0f;
 
-        // Whole-polygon coherence validation for monotonic 30/20fps -> 60fps interpolation:
-        // Matches prevFrame polygons by UV+material+nearest spatial position even when polygon count
-        // fluctuates every frame, with strict all-or-nothing edge/UV checks (zero exploded triangles!).
-        const CapturedPolygon* matchedPrevPoly = nullptr;
         if (doInterp && poly.isPerspective)
         {
             ++interpCheckedCount;
-            auto validatePrev = [&](const CapturedPolygon& prevPoly, float& outMaxD) -> bool {
-                if (prevPoly.numVerts != poly.numVerts ||
-                    prevPoly.meshGroupHash != poly.meshGroupHash ||
-                    prevPoly.texParam != poly.texParam ||
-                    prevPoly.texPalette != poly.texPalette ||
-                    prevPoly.attr != poly.attr ||
-                    prevPoly.isPerspective != poly.isPerspective)
-                    return false;
-                float md = 0.0f;
-                for (uint32_t k = 0; k < poly.numVerts; ++k)
-                {
-                    const auto& sv = poly.verts[k];
-                    const auto& pv = prevPoly.verts[k];
-                    if (glm::length(sv.texCoord - pv.texCoord) > 0.25f)
-                        return false;
-                    float d = glm::length(sv.viewPos - pv.viewPos);
-                    if (d > maxInterpDisp)
-                        return false;
-                    md = std::max(md, d);
-                    uint32_t kn = (k + 1) % poly.numVerts;
-                    float curEdge = glm::length(poly.verts[kn].viewPos - sv.viewPos);
-                    float prevEdge = glm::length(prevPoly.verts[kn].viewPos - pv.viewPos);
-                    if (curEdge > 1e-4f && prevEdge > 1e-4f)
-                    {
-                        float ratio = curEdge / prevEdge;
-                        if (ratio < 0.82f || ratio > 1.22f)
-                            return false;
-                    }
-                }
-                outMaxD = md;
-                return true;
-            };
-
-            // O(1) fast path: check exact same polygon index first
-            float fastD = 0.0f;
-            if (pi < prevFrame.polygons.size() && validatePrev(prevFrame.polygons[pi], fastD))
+            bool allMatched = true;
+            for (uint32_t k = 0; k < poly.numVerts; ++k)
             {
-                matchedPrevPoly = &prevFrame.polygons[pi];
-            }
-            else
-            {
-                auto it = prevPolyBuckets.find(makePolyMatchKey(poly));
-                if (it != prevPolyBuckets.end())
+                auto it = vertMotionMap.find(MakeWeldKey(poly.verts[k].viewPos));
+                if (it == vertMotionMap.end() || it->second.count == 0 || it->second.conflicted)
                 {
-                    float bestD = maxInterpDisp;
-                    for (uint32_t prevIdx : it->second)
-                    {
-                        float candD = 0.0f;
-                        if (validatePrev(prevFrame.polygons[prevIdx], candD) && candD < bestD)
-                        {
-                            bestD = candD;
-                            matchedPrevPoly = &prevFrame.polygons[prevIdx];
-                        }
-                    }
+                    allMatched = false;
+                    break;
                 }
             }
-            if (matchedPrevPoly)
+            if (allMatched)
                 ++interpMatchedCount;
-        }
-
-        // Stage 2 fallback: Object-tracking delta interpolation when exact polygon match fails!
-        glm::vec3 objDelta(0.0f);
-        bool useObjInterp = false;
-        if (doInterp && poly.isPerspective && !matchedPrevPoly && config_.graphics.objectTracking)
-        {
-            if (objectTracker_.GetPolyObjectDelta(pi, objDelta) && glm::length(objDelta) < maxInterpDisp * 2.0f)
-            {
-                useObjInterp = true;
-                ++interpMatchedCount;
-            }
         }
 
         auto makeGPUVert = [&](uint32_t idx) -> MeshVertexGPU {
             const auto& sv = poly.verts[idx];
             MeshVertexGPU mv{};
-            if (matchedPrevPoly)
-                mv.pos = glm::mix(matchedPrevPoly->verts[idx].viewPos, sv.viewPos, interpAlpha);
-            else if (useObjInterp)
-                mv.pos = sv.viewPos - objDelta * (1.0f - interpAlpha);
-            else
-                mv.pos = sv.viewPos;
+            mv.pos = sv.viewPos;
+            if (doInterp && poly.isPerspective)
+            {
+                auto it = vertMotionMap.find(MakeWeldKey(sv.viewPos));
+                if (it != vertMotionMap.end() && it->second.count > 0 && !it->second.conflicted)
+                {
+                    glm::vec3 avgDelta = it->second.deltaSum / static_cast<float>(it->second.count);
+                    mv.pos = sv.viewPos - avgDelta * (1.0f - interpAlpha);
+                }
+            }
             mv.normal = sv.viewNormal;
             mv.vertexAO = 1.0f;
 
@@ -1183,6 +1365,22 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             return mv;
         };
 
+        // Filter out flat coplanar decals, ceiling undersides, and behind-camera occluders from shadow map
+        bool castsShadow = true;
+        if (poly.isPerspective && !poly.translucent)
+        {
+            const glm::vec3 worldUpCaster = glm::normalize(glm::vec3(worldToViewRot[1]));
+            float maxVertZ = -1e6f;
+            for (uint32_t i = 0; i < poly.numVerts; ++i)
+                maxVertZ = std::max(maxVertZ, poly.verts[i].viewPos.z);
+            if (poly.depthEqual ||
+                glm::dot(poly.faceNormal, worldUpCaster) < -0.65f ||
+                maxVertZ > -0.6f)
+            {
+                castsShadow = false;
+            }
+        }
+
         DrawBatch batch{};
         batch.firstVertex = static_cast<uint32_t>(stagedVerts_.size());
         batch.texId = texId;
@@ -1199,6 +1397,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         batch.depthEqual = poly.depthEqual;
         batch.transDepthWrite = poly.transDepthWrite;
         batch.isDistant = polyIsDistant;
+        batch.castsShadow = castsShadow;
         batch.polyID = poly.polyID;
         batch.projMatrix = poly.projMatrix;
 
@@ -1215,17 +1414,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             auto v1 = makeGPUVert(1);
             auto v2 = makeGPUVert(2);
             auto v3 = makeGPUVert(3);
-            // Shorter-diagonal quad split avoids diagonal creases/tears on non-planar DS quads
-            if (glm::length(v0.pos - v2.pos) <= glm::length(v1.pos - v3.pos))
-            {
-                stagedVerts_.push_back(v0); stagedVerts_.push_back(v1); stagedVerts_.push_back(v2);
-                stagedVerts_.push_back(v0); stagedVerts_.push_back(v2); stagedVerts_.push_back(v3);
-            }
-            else
-            {
-                stagedVerts_.push_back(v0); stagedVerts_.push_back(v1); stagedVerts_.push_back(v3);
-                stagedVerts_.push_back(v1); stagedVerts_.push_back(v2); stagedVerts_.push_back(v3);
-            }
+            // Restore DS-native quad triangulation to preserve intended shading on curved faces & limbs
+            stagedVerts_.push_back(v0); stagedVerts_.push_back(v1); stagedVerts_.push_back(v2);
+            stagedVerts_.push_back(v0); stagedVerts_.push_back(v2); stagedVerts_.push_back(v3);
             batch.vertexCount = 6;
         }
         else
@@ -1247,6 +1438,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 prev.depthEqual == batch.depthEqual &&
                 prev.transDepthWrite == batch.transDepthWrite &&
                 prev.isDistant == batch.isDistant &&
+                prev.castsShadow == batch.castsShadow &&
                 prev.polyID == batch.polyID &&
                 prev.firstVertex + prev.vertexCount == batch.firstVertex &&
                 std::memcmp(glm::value_ptr(prev.projMatrix), glm::value_ptr(batch.projMatrix), sizeof(glm::mat4)) == 0)
@@ -1291,27 +1483,37 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     float shadowRadius = 10.0f;
     if (hasShadowBounds)
     {
-        shadowCenter = 0.5f * (sceneMin + sceneMax);
-        float maxRad = std::max(focusZ * 1.45f, 24.0f);
-        float rawRad = std::clamp(glm::length(sceneMax - sceneMin) * 0.52f, 3.0f, maxRad);
-        // Quantize radius with hysteresis so shadow texel size stays constant while walking
-        float qStep = std::max(2.0f, std::floor(focusZ * 0.16f));
-        float quantRad = std::ceil(rawRad / qStep) * qStep;
-        if (smoothedShadowRadius_ <= 0.1f ||
-            quantRad > smoothedShadowRadius_ + qStep * 0.25f ||
-            quantRad < smoothedShadowRadius_ - qStep * 1.25f)
+        float rawCenterY = 0.5f * (sceneMin.y + sceneMax.y);
+        if (!hasSmoothedShadowCenterY_ || std::fabs(rawCenterY - smoothedShadowCenterY_) > focusZ * 0.35f)
         {
-            smoothedShadowRadius_ = quantRad;
+            smoothedShadowCenterY_ = rawCenterY;
+            hasSmoothedShadowCenterY_ = true;
         }
-        shadowRadius = std::clamp(smoothedShadowRadius_, 3.0f, maxRad + qStep);
+        else
+        {
+            smoothedShadowCenterY_ = smoothedShadowCenterY_ * 0.90f + rawCenterY * 0.10f;
+        }
+        shadowCenter = glm::vec3(0.0f, smoothedShadowCenterY_, -focusZ);
+
+        float neededRad = std::clamp(std::hypot(wsHalfW, wsHalfH) * 1.45f, 8.0f, 128.0f);
+        float pot = 8.0f;
+        while (pot < neededRad && pot < 128.0f) pot *= 2.0f;
+        if (smoothedShadowRadius_ < 4.0f ||
+            neededRad > smoothedShadowRadius_ * 0.96f ||
+            neededRad < smoothedShadowRadius_ * 0.38f)
+        {
+            smoothedShadowRadius_ = pot;
+        }
+        shadowRadius = std::clamp(smoothedShadowRadius_, 8.0f, 128.0f);
 
         glm::vec3 up = (std::fabs(sunDir.y) > 0.95f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
-        glm::mat4 lightView = glm::lookAt(shadowCenter + sunDir * shadowRadius * 1.8f, shadowCenter, up);
-        glm::mat4 lightProj = glm::ortho(-shadowRadius, shadowRadius, -shadowRadius, shadowRadius, 0.1f, shadowRadius * 4.2f);
+        glm::mat4 lightView = glm::lookAt(shadowCenter + sunDir * shadowRadius * 2.0f, shadowCenter, up);
+        glm::mat4 lightProj = glm::ortho(-shadowRadius, shadowRadius, -shadowRadius, shadowRadius, 0.1f, shadowRadius * 4.6f);
         lightVP = lightProj * lightView;
 
-        // Texel-snap shadow projection matrix in light clip space (eliminates edge swimming/crawling!)
-        glm::vec4 shadowOrigin = lightVP * glm::vec4(0.0f, 0.0f, 0.0f, 1.0f);
+        // World-space texel-snap shadow projection matrix in light clip space (eliminates edge swimming/crawling!)
+        glm::vec3 snapAnchor = hasWorldAnchor ? worldAnchorView : glm::vec3(0.0f);
+        glm::vec4 shadowOrigin = lightVP * glm::vec4(snapAnchor, 1.0f);
         float halfSm = static_cast<float>(kShadowMapSize) * 0.5f;
         shadowOrigin *= halfSm;
         glm::vec4 roundedOrigin = glm::round(shadowOrigin);
@@ -1333,7 +1535,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glDisable(GL_CULL_FACE);
         glEnable(GL_DEPTH_CLAMP);
         glEnable(GL_POLYGON_OFFSET_FILL);
-        glPolygonOffset(1.4f, 3.0f);
+        glPolygonOffset(1.6f, 3.5f);
         glClear(GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(shaders_.shadowProg);
@@ -1343,6 +1545,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
         GLint locMV = glGetUniformLocation(shaders_.shadowProg, "uModelView");
         GLint locHasTex = glGetUniformLocation(shaders_.shadowProg, "uHasTex");
+        GLint locTexReplaced = glGetUniformLocation(shaders_.shadowProg, "uTexReplaced");
         GLint locTexSize = glGetUniformLocation(shaders_.shadowProg, "uTexSize");
         GLint locWrap = glGetUniformLocation(shaders_.shadowProg, "uWrapMode");
         glm::mat4 identity(1.0f);
@@ -1351,8 +1554,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(identity));
         for (const auto& b : opaqueBatches_)
         {
-            if (!b.isPerspective || b.isDistant) continue;
+            if (!b.isPerspective || b.isDistant || !b.castsShadow) continue;
             glUniform1i(locHasTex, b.texId != 0 ? 1 : 0);
+            glUniform1i(locTexReplaced, b.texReplaced ? 1 : 0);
             glUniform2f(locTexSize, static_cast<float>(b.texW), static_cast<float>(b.texH));
             glUniform1i(locWrap, b.wrapMode);
             if (b.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, b.texId); }
@@ -1368,6 +1572,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             if (!mesh.vao) continue;
             glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(bd.modelView));
             glUniform1i(locHasTex, (!bd.solidFoliage && bd.texId != 0) ? 1 : 0);
+            glUniform1i(locTexReplaced, bd.texReplaced ? 1 : 0);
             glUniform2f(locTexSize, static_cast<float>(bd.texW), static_cast<float>(bd.texH));
             glUniform1i(locWrap, 0);
             if (!bd.solidFoliage && bd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bd.texId); }
@@ -1380,6 +1585,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         {
             glUniformMatrix4fv(locMV, 1, GL_FALSE, glm::value_ptr(cmd.modelView));
             glUniform1i(locHasTex, cmd.texId != 0 ? 1 : 0);
+            glUniform1i(locTexReplaced, 1);
             glUniform2f(locTexSize, 1.0f, 1.0f);
             glUniform1i(locWrap, 0);
             if (cmd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, cmd.texId); }
@@ -1645,9 +1851,13 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glUniformMatrix4fv(glGetUniformLocation(lp, "uInvCameraDelta"), 1, GL_FALSE, glm::value_ptr(invCamDelta));
 
     bool enhanced = config_.graphics.useEnhancedRenderer;
+    glm::vec3 worldUp = glm::normalize(glm::vec3(worldToViewRot[1]));
     glUniform1i(glGetUniformLocation(lp, "uSunShadows"), (enhanced && lightCfg.sunShadows && hasShadowBounds) ? 1 : 0);
     glUniform3fv(glGetUniformLocation(lp, "uSunDir"), 1, glm::value_ptr(sunDir));
-    glUniform1f(glGetUniformLocation(lp, "uShadowIntensity"), lightCfg.shadowIntensity);
+    glUniform3fv(glGetUniformLocation(lp, "uWorldUp"), 1, glm::value_ptr(worldUp));
+    float closeT = std::clamp((focusZ - 2.5f) / 4.0f, 0.0f, 1.0f);
+    float closeUpFade = (closeT * closeT * (3.0f - 2.0f * closeT)) * 0.45f + 0.55f;
+    glUniform1f(glGetUniformLocation(lp, "uShadowIntensity"), lightCfg.shadowIntensity * closeUpFade);
     glUniform1f(glGetUniformLocation(lp, "uShadowBias"), lightCfg.shadowBias);
     glUniform1f(glGetUniformLocation(lp, "uShadowRadius"), shadowRadius);
     glUniform3fv(glGetUniformLocation(lp, "uShadowCenter"), 1, glm::value_ptr(shadowCenter));

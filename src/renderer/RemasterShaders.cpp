@@ -75,9 +75,31 @@ const char* kShadowFS = R"(#version 430 core
 in vec2 vUV;
 uniform sampler2D uTex;
 uniform int uHasTex;
+uniform int uTexReplaced;
 uniform float uAlphaRef;
 uniform vec2 uTexSize;
 uniform int uWrapMode;
+
+int TexcoordWrapShadow(int c, int maxc, int mode)
+{
+    if ((mode & 1) != 0)
+    {
+        if ((mode & 4) != 0 && (c & maxc) != 0)
+            return (maxc - 1) - (c & (maxc - 1));
+        else
+            return (c & (maxc - 1));
+    }
+    else
+        return clamp(c, 0, maxc - 1);
+}
+
+vec4 FetchDSTexelShadow(ivec2 coord)
+{
+    ivec2 sz = max(ivec2(uTexSize + 0.5), ivec2(1));
+    int sx = TexcoordWrapShadow(coord.x, sz.x, uWrapMode);
+    int sy = TexcoordWrapShadow(coord.y, sz.y, uWrapMode >> 1);
+    return texelFetch(uTex, ivec2(sx, sy), 0);
+}
 
 vec2 ApplyDSWrapShadow(vec2 uv)
 {
@@ -105,7 +127,9 @@ void main()
 {
     if (uHasTex != 0)
     {
-        float a = texture(uTex, ApplyDSWrapShadow(vUV)).a;
+        float a = (uTexReplaced != 0)
+            ? textureLod(uTex, ApplyDSWrapShadow(vUV), 0.0).a
+            : FetchDSTexelShadow(ivec2(floor(vUV * uTexSize))).a;
         if (a <= max(uAlphaRef, 0.05)) discard;
     }
 }
@@ -472,11 +496,13 @@ vec4 SampleTextureFiltered(vec2 uv)
         );
     }
 
-    // Grazing-angle / distant mipmap anti-aliasing blend for shimmer-free temporal stability
-    if (footprint > 1.35)
+    // Grazing-angle / distant mipmap anti-aliasing blend only for pure repeat textures
+    // (avoids tile-edge seams on mirrored/clamped water, grass, and cliff textures).
+    bool pureRepeat = ((uWrapMode & 15) == 3); // repeatS=1, repeatT=1, flipS=0, flipT=0
+    if (pureRepeat && footprint > 1.65)
     {
-        float mipBlend = smoothstep(1.35, 3.0, footprint);
-        vec4 mipCol = textureGrad(uTex, ApplyDSWrapFloat(uv), ddx, ddy);
+        float mipBlend = smoothstep(1.65, 3.2, footprint);
+        vec4 mipCol = textureGrad(uTex, uv, ddx, ddy);
         return mix(sharpCol, mipCol, mipBlend);
     }
     return sharpCol;
@@ -779,7 +805,7 @@ void main()
         if (dist < 1e-4) continue;
 
         vec3 dir = diff / dist;
-        float ndotd = max(dot(N, dir) - 0.12, 0.0);
+        float ndotd = max(dot(N, dir) - 0.18, 0.0);
 
         float rangeFalloff = clamp(1.0 - (dist / (radiusWorld * 1.45)), 0.0, 1.0);
         rangeFalloff *= rangeFalloff;
@@ -798,7 +824,7 @@ void main()
     }
 
     float rawAO = (weightSum > 0.0) ? (occ / weightSum) : 0.0;
-    float ao = clamp(1.0 - rawAO * uAOIntensity * ((uAOMode == 2) ? 2.1 : 1.7), 0.12, 1.0);
+    float ao = clamp(1.0 - rawAO * uAOIntensity * ((uAOMode == 2) ? 1.75 : 1.45), 0.50, 1.0);
     // Smoothly fade AO out on distant skybox / horizon geometry (scale-invariant via uSkyCutoffZ)
     float skyFadeAO = smoothstep(uSkyCutoffZ * 0.90, uSkyCutoffZ * 1.25, depth);
     oAO = mix(ao, 1.0, skyFadeAO);
@@ -867,6 +893,7 @@ uniform mat4 uInvCameraDelta;
 
 uniform int uSunShadows;
 uniform vec3 uSunDir;          // Normalized direction TOWARD sun in view space
+uniform vec3 uWorldUp;         // Normalized world-up vector in view space
 uniform float uShadowIntensity;
 uniform float uShadowBias;
 uniform float uShadowRadius;   // World-space orthographic shadow frustum half-extent
@@ -927,39 +954,31 @@ const vec2 kPoisson16[16] = vec2[](
     vec2( 0.14383161, -0.14100790)
 );
 
-float ShadowNoise(vec2 p)
-{
-    vec3 magic = vec3(0.06711056, 0.00583715, 52.9829189);
-    return fract(magic.z * fract(dot(p, magic.xy)));
-}
-
 float SampleSunShadow(vec3 origViewPos, vec3 N)
 {
-    // Tight normal-offset prevents both self-shadowing acne AND Peter-Panning gaps at trunks/boots/bushes!
+    // Exact texel-scaled normal offset prevents self-shadowing acne without detaching shadows!
+    vec2 smSize = vec2(textureSize(uShadowMap, 0));
+    vec2 smTexel = 1.0 / max(smSize, vec2(512.0));
+    float texelWorld = (2.0 * uShadowRadius) / max(smSize.x, 512.0);
     float ndotl = clamp(dot(N, uSunDir), 0.0, 1.0);
-    float normalOffset = clamp(uShadowRadius * 0.0024, 0.015, 0.075) * (1.20 - 0.60 * ndotl);
+    float normalOffset = clamp(texelWorld * (2.6 + 3.8 * (1.0 - ndotl)), 0.012, 0.14);
     vec4 lp = uLightVP * vec4(origViewPos + N * normalOffset, 1.0);
     vec3 proj = lp.xyz / max(lp.w, 1e-5);
     proj = proj * 0.5 + 0.5;
     if (proj.x <= 0.0 || proj.x >= 1.0 || proj.y <= 0.0 || proj.y >= 1.0 || proj.z >= 0.999)
         return 1.0;
 
-    // Smooth radial edge fade so the orthographic shadow frustum border is never a hard seam!
+    // Gentle edge fade only in the outermost 4% of the shadow frustum
     vec2 edgeDist = min(proj.xy, 1.0 - proj.xy);
-    float edgeFade = smoothstep(0.0, 0.16, min(edgeDist.x, edgeDist.y));
+    float edgeFade = smoothstep(0.0, 0.04, min(edgeDist.x, edgeDist.y));
 
-    float bias = clamp(uShadowBias * (1.15 - 0.55 * ndotl), 0.0006, 0.0022);
-    vec2 smTexel = vec2(1.0 / 2048.0);
+    float bias = clamp(max(uShadowBias, 0.00075) * (1.35 - 0.70 * ndotl), 0.0005, 0.0028);
 
-    // Hardware 2x2 bilinear PCF across 16-tap rotated Poisson disk (= 64 depth compares/pixel, silky smooth!)
-    float ang = ShadowNoise(gl_FragCoord.xy) * 6.2831853;
-    float ca = cos(ang), sa = sin(ang);
-    mat2 rot = mat2(ca, -sa, sa, ca);
-
+    // Deterministic 16-tap hardware 2x2 bilinear PCF kernel (zero stipple/crawling grain!)
     float lit = 0.0;
     for (int i = 0; i < 16; ++i)
     {
-        vec2 off = (rot * kPoisson16[i]) * smTexel * 1.35;
+        vec2 off = kPoisson16[i] * smTexel * 1.45;
         lit += texture(uShadowMap, vec3(proj.xy + off, proj.z - bias));
     }
     return mix(1.0, lit * (1.0 / 16.0), edgeFade);
@@ -987,14 +1006,17 @@ void main()
         vec3 V = normalize(-P);
         bool isToon = (matData.a > 0.5);
         bool isFoliage = (matData.g < 0.95);
+        float groundFactor = smoothstep(0.50, 0.85, dot(N, uWorldUp));
 
         // 1. Ambient Occlusion (Screen-Space SSAO/MXAO + temporally rock-solid Per-Vertex AO)
         float rawAO = texture(uAOTex, vUV).r;
-        float ao = isToon ? mix(1.0, rawAO, 0.50) : (isFoliage ? mix(1.0, rawAO, 0.60) : rawAO);
+        float ssaoWeight = isToon ? 0.35 : (isFoliage ? 0.50 : mix(0.55, 1.0, groundFactor));
+        float ao = mix(1.0, rawAO, ssaoWeight);
         if (uVertexAO != 0)
         {
-            float vMul = mix(1.0, vAO, clamp(uVertexAOIntensity, 0.0, 1.2) * (isToon ? 0.55 : 1.0));
-            ao *= mix(1.0, vMul, 0.85);
+            float vWeight = isToon ? 0.30 : (isFoliage ? 0.40 : mix(0.45, 0.85, groundFactor));
+            float vMul = mix(1.0, vAO, clamp(uVertexAOIntensity, 0.0, 1.2) * vWeight);
+            ao *= vMul;
         }
         col *= ao;
 
@@ -1004,17 +1026,24 @@ void main()
         {
             vec3 origVP = (uInvCameraDelta * vec4(P, 1.0)).xyz;
             float skyFade = 1.0 - smoothstep(uSkyCutoffZ * 0.85, uSkyCutoffZ * 1.15, abs(origVP.z));
-            float shadowFactor = mix(1.0, SampleSunShadow(origVP, N), skyFade);
+            float sunFace = smoothstep(0.12, 0.42, dot(N, uSunDir));
+            float rawShadow = SampleSunShadow(origVP, N);
+            // Reject jagged grazing self-shadowing on walls, cliffs, and character sides
+            float shadowFactor = mix(1.0, mix(1.0, rawShadow, sunFace), skyFade);
+
+            float albedoLuma = dot(albedo.rgb, vec3(0.2126, 0.7152, 0.0722));
+            float darkRoomFade = mix(0.35, 1.0, smoothstep(0.08, 0.35, albedoLuma));
 
             float wrapNdotL = dot(N, uSunDir) * 0.5 + 0.5;
-            float dirFill = isToon ? (0.90 + 0.10 * wrapNdotL)
-                          : (isFoliage ? (0.86 + 0.14 * wrapNdotL) : (0.80 + 0.20 * wrapNdotL));
-            float effShadowInt = isToon ? (uShadowIntensity * 0.28)
-                               : (isFoliage ? (uShadowIntensity * 0.38) : uShadowIntensity);
-            float sunMul = mix(1.0 - effShadowInt, 1.06, shadowFactor * dirFill);
+            float dirFill = isToon ? (0.92 + 0.08 * wrapNdotL)
+                          : (isFoliage ? (0.88 + 0.12 * wrapNdotL) : mix(0.90 + 0.10 * wrapNdotL, 0.84 + 0.16 * wrapNdotL, groundFactor));
+            float effShadowInt = isToon ? (uShadowIntensity * 0.15)
+                               : (isFoliage ? (uShadowIntensity * 0.32) : uShadowIntensity * mix(0.24, 1.0, groundFactor));
+            effShadowInt *= darkRoomFade;
+            float sunMul = mix(1.0 - effShadowInt, 1.05, shadowFactor * dirFill);
             sunMul = mix(1.0, sunMul, skyFade);
-            vec3 shadowTint = mix(vec3(0.90, 0.94, 1.04), vec3(1.03, 1.01, 0.98), shadowFactor);
-            shadowTint = mix(vec3(1.0), shadowTint, skyFade * (isToon ? 0.45 : (isFoliage ? 0.60 : 1.0)));
+            vec3 shadowTint = mix(vec3(0.92, 0.95, 1.03), vec3(1.03, 1.01, 0.98), shadowFactor);
+            shadowTint = mix(vec3(1.0), shadowTint, skyFade * (isToon ? 0.35 : (isFoliage ? 0.55 : mix(0.45, 1.0, groundFactor))));
             col *= sunMul * shadowTint;
         }
 
