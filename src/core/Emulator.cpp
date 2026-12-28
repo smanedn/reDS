@@ -176,18 +176,20 @@ bool Emulator::InitializeAudio()
 
 void Emulator::Shutdown()
 {
+    audioPaused_.store(true);
+    sessionMuted_.store(true);
     if (nds_ && config_.saveResumeOnExit)
     {
         SaveQuickSlot(0);
     }
-    UnloadROM();
-    FreeThumbnailTextures();
-
     if (audioDevice_ != 0)
     {
+        SDL_PauseAudioDevice(audioDevice_, 1);
         SDL_CloseAudioDevice(audioDevice_);
         audioDevice_ = 0;
     }
+    UnloadROM();
+    FreeThumbnailTextures();
 
     SetPlatformSaveCallback(nullptr);
     SetPlatformStopCallback(nullptr);
@@ -360,8 +362,9 @@ void Emulator::ApplyAudioSettings()
     nds_->SPU.SetInterpolation(interp);
 }
 
-bool Emulator::LoadROM(const std::string& romPath)
+bool Emulator::LoadROM(const std::string& romPath, bool allowAutoResume)
 {
+    lastLoadResumed_ = false;
     auto romData = ReadWholeFile(romPath);
     if (romData.size() < 0x200)
         return false;
@@ -469,6 +472,12 @@ bool Emulator::LoadROM(const std::string& romPath)
     ApplyCheats();
     RefreshSavedStates();
 
+    if (allowAutoResume && config_.autoLoadResume && quickSlots_[0].exists)
+    {
+        if (LoadQuickSlot(0))
+            lastLoadResumed_ = true;
+    }
+
     return true;
 }
 
@@ -521,7 +530,7 @@ bool Emulator::ImportBatterySave(const std::string& savPath)
     if (!WriteWholeFile(dest, bytes.data(), bytes.size())) return false;
 
     std::string reloadPath = currentRomPath_;
-    return LoadROM(reloadPath);
+    return LoadROM(reloadPath, false);
 }
 
 void Emulator::Reset()

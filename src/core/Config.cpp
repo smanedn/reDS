@@ -52,6 +52,7 @@ bool AppConfig::Load(const std::string& path)
         dumpsDir = j.value("dumpsDir", dumpsDir);
         autoLoadRemasterPack = j.value("autoLoadRemasterPack", autoLoadRemasterPack);
         saveResumeOnExit = j.value("saveResumeOnExit", saveResumeOnExit);
+        autoLoadResume = j.value("autoLoadResume", autoLoadResume);
         darkTheme = j.value("darkTheme", darkTheme);
         uiCursorColor = std::clamp(j.value("uiCursorColor", uiCursorColor), 0, 3);
 
@@ -173,6 +174,7 @@ bool AppConfig::Save(const std::string& path) const
     j["dumpsDir"] = dumpsDir;
     j["autoLoadRemasterPack"] = autoLoadRemasterPack;
     j["saveResumeOnExit"] = saveResumeOnExit;
+    j["autoLoadResume"] = autoLoadResume;
     j["darkTheme"] = darkTheme;
     j["uiCursorColor"] = uiCursorColor;
 

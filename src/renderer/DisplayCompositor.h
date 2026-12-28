@@ -67,6 +67,13 @@ private:
 
     GLuint blitProg_ = 0;
     GLuint emptyVAO_ = 0;
+    GLint locTex_ = -1;
+    GLint locUVRect_ = -1;
+    GLint locSizePx_ = -1;
+    GLint locRadiusPx_ = -1;
+    GLint locOpacity_ = -1;
+    GLint locBorderWidth_ = -1;
+    GLint locBorderColor_ = -1;
 
     ScreenRect viewportRect_{};
     ScreenRect mainRect_{};

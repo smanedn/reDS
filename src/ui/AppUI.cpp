@@ -691,7 +691,7 @@ void AppUI::RenderTabGames(float bodyW, float bodyH)
                     {
                         config_.Save();
                         menuOpen_ = false;
-                        NotifyStatus("Launched " + g.title);
+                        NotifyStatus((emulator_.LastLoadResumed() ? "Resumed " : "Launched ") + g.title);
                     }
                     else
                     {
@@ -1969,6 +1969,7 @@ void AppUI::RenderTabSystem()
         ch = true;
     }
     ch |= UI::SettingToggleRow("Save Resume state on exit", "Automatically writes resume.mln on quit", &config_.saveResumeOnExit);
+    ch |= UI::SettingToggleRow("Auto-load Resume on Play", "Automatically restores resume.mln when launching a game", &config_.autoLoadResume);
     ch |= UI::SettingToggleRow("Auto-load Remaster Pack", "Automatically applies packs/<ID>/pack.json", &config_.autoLoadRemasterPack);
     UI::EndGlassCard();
 

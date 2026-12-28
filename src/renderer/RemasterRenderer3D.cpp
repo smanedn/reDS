@@ -1552,15 +1552,16 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glClear(GL_DEPTH_BUFFER_BIT);
 
         glUseProgram(shaders_.shadowProg);
-        glUniformMatrix4fv(glGetUniformLocation(shaders_.shadowProg, "uLightVP"), 1, GL_FALSE, glm::value_ptr(lightVP));
-        glUniform1i(glGetUniformLocation(shaders_.shadowProg, "uTex"), 0);
-        glUniform1f(glGetUniformLocation(shaders_.shadowProg, "uAlphaRef"), static_cast<float>(frame.alphaRef) / 31.0f);
+        const auto& sl = shaders_.shadowLoc;
+        glUniformMatrix4fv(sl.uLightVP, 1, GL_FALSE, glm::value_ptr(lightVP));
+        glUniform1i(sl.uTex, 0);
+        glUniform1f(sl.uAlphaRef, static_cast<float>(frame.alphaRef) / 31.0f);
 
-        GLint locMV = glGetUniformLocation(shaders_.shadowProg, "uModelView");
-        GLint locHasTex = glGetUniformLocation(shaders_.shadowProg, "uHasTex");
-        GLint locTexReplaced = glGetUniformLocation(shaders_.shadowProg, "uTexReplaced");
-        GLint locTexSize = glGetUniformLocation(shaders_.shadowProg, "uTexSize");
-        GLint locWrap = glGetUniformLocation(shaders_.shadowProg, "uWrapMode");
+        GLint locMV = sl.uModelView;
+        GLint locHasTex = sl.uHasTex;
+        GLint locTexReplaced = sl.uTexReplaced;
+        GLint locTexSize = sl.uTexSize;
+        GLint locWrap = sl.uWrapMode;
         glm::mat4 identity(1.0f);
 
         glBindVertexArray(dynVAO_);
@@ -1669,6 +1670,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         {
             bool batchTess = useTess && b.isPerspective && !b.wireframe && !b.depthEqual;
             GLuint prog = batchTess ? tessProg : stdProg;
+            const auto& gloc = batchTess ? shaders_.gbufferTessLoc : shaders_.gbufferLoc;
             glUseProgram(prog);
             if (b.depthEqual)
             {
@@ -1685,27 +1687,27 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             glm::mat4 proj = AdjustProjectionForWidescreen(b.projMatrix, b.isPerspective);
             glm::mat4 cd = b.isPerspective ? camDelta : identity;
 
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uModelView"), 1, GL_FALSE, glm::value_ptr(identity));
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uCameraDelta"), 1, GL_FALSE, glm::value_ptr(cd));
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
-            glUniform1i(glGetUniformLocation(prog, "uTex"), 0);
-            glUniform1i(glGetUniformLocation(prog, "uHasTex"), b.texId != 0 ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uTexReplaced"), b.texReplaced ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uTexFilter"),
+            glUniformMatrix4fv(gloc.uModelView, 1, GL_FALSE, glm::value_ptr(identity));
+            glUniformMatrix4fv(gloc.uCameraDelta, 1, GL_FALSE, glm::value_ptr(cd));
+            glUniformMatrix4fv(gloc.uProj, 1, GL_FALSE, glm::value_ptr(proj));
+            glUniform1i(gloc.uTex, 0);
+            glUniform1i(gloc.uHasTex, b.texId != 0 ? 1 : 0);
+            glUniform1i(gloc.uTexReplaced, b.texReplaced ? 1 : 0);
+            glUniform1i(gloc.uTexFilter,
                         config_.graphics.useEnhancedRenderer ? static_cast<int>(config_.graphics.texFilter) : 0);
-            glUniform2f(glGetUniformLocation(prog, "uTexSize"), static_cast<float>(b.texW), static_cast<float>(b.texH));
-            glUniform1i(glGetUniformLocation(prog, "uWrapMode"), b.wrapMode);
-            glUniform1i(glGetUniformLocation(prog, "uPolyMode"), b.polyMode);
-            glUniform1i(glGetUniformLocation(prog, "uHighlightMode"), highlightMode);
-            glUniform3fv(glGetUniformLocation(prog, "uToonTable"), 32, glm::value_ptr(toonColors[0]));
-            glUniform1i(glGetUniformLocation(prog, "uAlphaTestEnable"), alphaTestEnable);
-            glUniform1f(glGetUniformLocation(prog, "uAlphaRef"), alphaRef);
-            glUniform1i(glGetUniformLocation(prog, "uIsPerspective"), b.isPerspective ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uFogEnable"), b.fogEnable ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uIsBillboard"), 0);
-            glUniform1i(glGetUniformLocation(prog, "uUseWBuffer"), (b.isPerspective && b.wBuffer) ? 1 : 0);
-            glUniform1f(glGetUniformLocation(prog, "uWBufferRange"), wBufferRange);
-            glUniform1f(glGetUniformLocation(prog, "uDepthBias"), b.depthEqual ? 0.00018f : 0.0f);
+            glUniform2f(gloc.uTexSize, static_cast<float>(b.texW), static_cast<float>(b.texH));
+            glUniform1i(gloc.uWrapMode, b.wrapMode);
+            glUniform1i(gloc.uPolyMode, b.polyMode);
+            glUniform1i(gloc.uHighlightMode, highlightMode);
+            glUniform3fv(gloc.uToonTable, 32, glm::value_ptr(toonColors[0]));
+            glUniform1i(gloc.uAlphaTestEnable, alphaTestEnable);
+            glUniform1f(gloc.uAlphaRef, alphaRef);
+            glUniform1i(gloc.uIsPerspective, b.isPerspective ? 1 : 0);
+            glUniform1i(gloc.uFogEnable, b.fogEnable ? 1 : 0);
+            glUniform1i(gloc.uIsBillboard, 0);
+            glUniform1i(gloc.uUseWBuffer, (b.isPerspective && b.wBuffer) ? 1 : 0);
+            glUniform1f(gloc.uWBufferRange, wBufferRange);
+            glUniform1f(gloc.uDepthBias, b.depthEqual ? 0.00018f : 0.0f);
 
             if (b.texId)
             {
@@ -1717,9 +1719,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
             if (batchTess)
             {
-                glUniform1f(glGetUniformLocation(prog, "uTessLevel"), static_cast<float>(std::clamp(lightCfg.smoothSubdivision, 1, 16)));
-                glUniform1f(glGetUniformLocation(prog, "uSmoothStrength"), lightCfg.smoothStrength);
-                glUniform1f(glGetUniformLocation(prog, "uMaxSmoothDisp"), std::clamp(focusZ * 0.002f, 0.022f, 0.50f));
+                glUniform1f(gloc.uTessLevel, static_cast<float>(std::clamp(lightCfg.smoothSubdivision, 1, 16)));
+                glUniform1f(gloc.uSmoothStrength, lightCfg.smoothStrength);
+                glUniform1f(gloc.uMaxSmoothDisp, std::clamp(focusZ * 0.002f, 0.022f, 0.50f));
                 glPatchParameteri(GL_PATCH_VERTICES, 3);
                 glDrawArrays(GL_PATCHES, b.firstVertex, b.vertexCount);
             }
@@ -1743,19 +1745,19 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LEQUAL);
-        GLuint prog = shaders_.gbufferProg;
-        glUseProgram(prog);
-        glUniform1i(glGetUniformLocation(prog, "uTex"), 0);
-        glUniform1i(glGetUniformLocation(prog, "uPolyMode"), 0);
-        glUniform1i(glGetUniformLocation(prog, "uAlphaTestEnable"), 1);
-        glUniform1f(glGetUniformLocation(prog, "uAlphaRef"), std::max(alphaRef, 0.25f));
-        glUniform1i(glGetUniformLocation(prog, "uIsPerspective"), 1);
-        glUniform1i(glGetUniformLocation(prog, "uIsBillboard"), 1);
-        glUniform1i(glGetUniformLocation(prog, "uUseWBuffer"), frameHasWBuffer ? 1 : 0);
-        glUniform1f(glGetUniformLocation(prog, "uWBufferRange"), wBufferRange);
-        glUniform1f(glGetUniformLocation(prog, "uDepthBias"), 0.0f);
-        glUniform1i(glGetUniformLocation(prog, "uTexFilter"), static_cast<int>(config_.graphics.texFilter));
-        glUniformMatrix4fv(glGetUniformLocation(prog, "uCameraDelta"), 1, GL_FALSE, glm::value_ptr(camDelta));
+        const auto& gloc = shaders_.gbufferLoc;
+        glUseProgram(shaders_.gbufferProg);
+        glUniform1i(gloc.uTex, 0);
+        glUniform1i(gloc.uPolyMode, 0);
+        glUniform1i(gloc.uAlphaTestEnable, 1);
+        glUniform1f(gloc.uAlphaRef, std::max(alphaRef, 0.25f));
+        glUniform1i(gloc.uIsPerspective, 1);
+        glUniform1i(gloc.uIsBillboard, 1);
+        glUniform1i(gloc.uUseWBuffer, frameHasWBuffer ? 1 : 0);
+        glUniform1f(gloc.uWBufferRange, wBufferRange);
+        glUniform1f(gloc.uDepthBias, 0.0f);
+        glUniform1i(gloc.uTexFilter, static_cast<int>(config_.graphics.texFilter));
+        glUniformMatrix4fv(gloc.uCameraDelta, 1, GL_FALSE, glm::value_ptr(camDelta));
 
         for (const auto& bd : billboardDraws_)
         {
@@ -1764,14 +1766,14 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                                       : procMeshes_.GetBushMesh();
             if (!mesh.vao) continue;
             glm::mat4 proj = AdjustProjectionForWidescreen(bd.projMatrix, true);
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uModelView"), 1, GL_FALSE, glm::value_ptr(bd.modelView));
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
-            glUniform1i(glGetUniformLocation(prog, "uHasTex"), bd.texId != 0 ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uTexReplaced"), bd.texReplaced ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uAlphaTestEnable"), bd.solidFoliage ? 0 : 1);
-            glUniform2f(glGetUniformLocation(prog, "uTexSize"), static_cast<float>(bd.texW), static_cast<float>(bd.texH));
-            glUniform1i(glGetUniformLocation(prog, "uWrapMode"), 0);
-            glUniform1i(glGetUniformLocation(prog, "uFogEnable"), bd.fogEnable ? 1 : 0);
+            glUniformMatrix4fv(gloc.uModelView, 1, GL_FALSE, glm::value_ptr(bd.modelView));
+            glUniformMatrix4fv(gloc.uProj, 1, GL_FALSE, glm::value_ptr(proj));
+            glUniform1i(gloc.uHasTex, bd.texId != 0 ? 1 : 0);
+            glUniform1i(gloc.uTexReplaced, bd.texReplaced ? 1 : 0);
+            glUniform1i(gloc.uAlphaTestEnable, bd.solidFoliage ? 0 : 1);
+            glUniform2f(gloc.uTexSize, static_cast<float>(bd.texW), static_cast<float>(bd.texH));
+            glUniform1i(gloc.uWrapMode, 0);
+            glUniform1i(gloc.uFogEnable, bd.fogEnable ? 1 : 0);
             if (bd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, bd.texId); }
             glBindVertexArray(mesh.vao);
             glDrawArrays(GL_TRIANGLES, 0, mesh.vertexCount);
@@ -1784,27 +1786,27 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glDisable(GL_BLEND);
         glDepthMask(GL_TRUE);
         glDepthFunc(GL_LEQUAL);
-        GLuint prog = shaders_.gbufferProg;
-        glUseProgram(prog);
-        glUniform1i(glGetUniformLocation(prog, "uTex"), 0);
-        glUniform1i(glGetUniformLocation(prog, "uPolyMode"), 0);
-        glUniform1i(glGetUniformLocation(prog, "uAlphaTestEnable"), alphaTestEnable);
-        glUniform1f(glGetUniformLocation(prog, "uAlphaRef"), alphaRef);
-        glUniform1i(glGetUniformLocation(prog, "uIsPerspective"), 1);
-        glUniform1i(glGetUniformLocation(prog, "uIsBillboard"), 0);
-        glUniform1i(glGetUniformLocation(prog, "uUseWBuffer"), frameHasWBuffer ? 1 : 0);
-        glUniform1f(glGetUniformLocation(prog, "uWBufferRange"), wBufferRange);
-        glUniform1f(glGetUniformLocation(prog, "uDepthBias"), 0.0f);
-        glUniform1i(glGetUniformLocation(prog, "uTexReplaced"), 1);
-        glUniformMatrix4fv(glGetUniformLocation(prog, "uCameraDelta"), 1, GL_FALSE, glm::value_ptr(camDelta));
+        const auto& gloc = shaders_.gbufferLoc;
+        glUseProgram(shaders_.gbufferProg);
+        glUniform1i(gloc.uTex, 0);
+        glUniform1i(gloc.uPolyMode, 0);
+        glUniform1i(gloc.uAlphaTestEnable, alphaTestEnable);
+        glUniform1f(gloc.uAlphaRef, alphaRef);
+        glUniform1i(gloc.uIsPerspective, 1);
+        glUniform1i(gloc.uIsBillboard, 0);
+        glUniform1i(gloc.uUseWBuffer, frameHasWBuffer ? 1 : 0);
+        glUniform1f(gloc.uWBufferRange, wBufferRange);
+        glUniform1f(gloc.uDepthBias, 0.0f);
+        glUniform1i(gloc.uTexReplaced, 1);
+        glUniformMatrix4fv(gloc.uCameraDelta, 1, GL_FALSE, glm::value_ptr(camDelta));
 
         for (const auto& cmd : customModelDraws_)
         {
             glm::mat4 proj = AdjustProjectionForWidescreen(cmd.projMatrix, true);
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uModelView"), 1, GL_FALSE, glm::value_ptr(cmd.modelView));
-            glUniformMatrix4fv(glGetUniformLocation(prog, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
-            glUniform1i(glGetUniformLocation(prog, "uHasTex"), cmd.texId != 0 ? 1 : 0);
-            glUniform1i(glGetUniformLocation(prog, "uFogEnable"), cmd.fogEnable ? 1 : 0);
+            glUniformMatrix4fv(gloc.uModelView, 1, GL_FALSE, glm::value_ptr(cmd.modelView));
+            glUniformMatrix4fv(gloc.uProj, 1, GL_FALSE, glm::value_ptr(proj));
+            glUniform1i(gloc.uHasTex, cmd.texId != 0 ? 1 : 0);
+            glUniform1i(gloc.uFogEnable, cmd.fogEnable ? 1 : 0);
             if (cmd.texId) { glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, cmd.texId); }
             glBindVertexArray(cmd.mesh->vao);
             glDrawArrays(GL_TRIANGLES, 0, cmd.mesh->vertexCount);
@@ -1825,26 +1827,28 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glBindFramebuffer(GL_FRAMEBUFFER, aoFBO_);
     glViewport(0, 0, width3D_, height3D_);
     glUseProgram(shaders_.aoProg);
+    const auto& al = shaders_.aoLoc;
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, gNormalTex_);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, gViewPosTex_);
-    glUniform1i(glGetUniformLocation(shaders_.aoProg, "uNormalTex"), 0);
-    glUniform1i(glGetUniformLocation(shaders_.aoProg, "uViewPosTex"), 1);
-    glUniform1i(glGetUniformLocation(shaders_.aoProg, "uAOMode"), effectiveAO);
-    glUniform1f(glGetUniformLocation(shaders_.aoProg, "uAODistance"), lightCfg.aoDistance);
-    glUniform1f(glGetUniformLocation(shaders_.aoProg, "uAOIntensity"), lightCfg.aoIntensity);
-    glUniform1f(glGetUniformLocation(shaders_.aoProg, "uSkyCutoffZ"), skyCutoffZ);
-    glUniform1f(glGetUniformLocation(shaders_.aoProg, "uFocusZ"), focusZ);
-    glUniform2f(glGetUniformLocation(shaders_.aoProg, "uScreenSize"), static_cast<float>(width3D_), static_cast<float>(height3D_));
+    glUniform1i(al.uNormalTex, 0);
+    glUniform1i(al.uViewPosTex, 1);
+    glUniform1i(al.uAOMode, effectiveAO);
+    glUniform1f(al.uAODistance, lightCfg.aoDistance);
+    glUniform1f(al.uAOIntensity, lightCfg.aoIntensity);
+    glUniform1f(al.uSkyCutoffZ, skyCutoffZ);
+    glUniform1f(al.uFocusZ, focusZ);
+    glUniform2f(al.uScreenSize, static_cast<float>(width3D_), static_cast<float>(height3D_));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     glBindFramebuffer(GL_FRAMEBUFFER, aoBlurFBO_);
     glUseProgram(shaders_.aoBlurProg);
+    const auto& abl = shaders_.aoBlurLoc;
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, aoTex_);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, gViewPosTex_);
-    glUniform1i(glGetUniformLocation(shaders_.aoBlurProg, "uAOTex"), 0);
-    glUniform1i(glGetUniformLocation(shaders_.aoBlurProg, "uViewPosTex"), 1);
-    glUniform1f(glGetUniformLocation(shaders_.aoBlurProg, "uFocusZ"), focusZ);
-    glUniform2f(glGetUniformLocation(shaders_.aoBlurProg, "uTexelSize"), 1.0f / width3D_, 1.0f / height3D_);
+    glUniform1i(abl.uAOTex, 0);
+    glUniform1i(abl.uViewPosTex, 1);
+    glUniform1f(abl.uFocusZ, focusZ);
+    glUniform2f(abl.uTexelSize, 1.0f / width3D_, 1.0f / height3D_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
     // =========================================================================
@@ -1864,56 +1868,56 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glActiveTexture(GL_TEXTURE4); glBindTexture(GL_TEXTURE_2D, aoBlurTex_);
     glActiveTexture(GL_TEXTURE5); glBindTexture(GL_TEXTURE_2D, shadowDepthTex_);
 
-    GLuint lp = shaders_.lightingProg;
-    glUniform1i(glGetUniformLocation(lp, "uAlbedoTex"), 0);
-    glUniform1i(glGetUniformLocation(lp, "uNormalTex"), 1);
-    glUniform1i(glGetUniformLocation(lp, "uViewPosTex"), 2);
-    glUniform1i(glGetUniformLocation(lp, "uMaterialTex"), 3);
-    glUniform1i(glGetUniformLocation(lp, "uAOTex"), 4);
-    glUniform1i(glGetUniformLocation(lp, "uShadowMap"), 5);
+    const auto& ll = shaders_.lightingLoc;
+    glUniform1i(ll.uAlbedoTex, 0);
+    glUniform1i(ll.uNormalTex, 1);
+    glUniform1i(ll.uViewPosTex, 2);
+    glUniform1i(ll.uMaterialTex, 3);
+    glUniform1i(ll.uAOTex, 4);
+    glUniform1i(ll.uShadowMap, 5);
 
-    glUniformMatrix4fv(glGetUniformLocation(lp, "uLightVP"), 1, GL_FALSE, glm::value_ptr(lightVP));
-    glUniformMatrix4fv(glGetUniformLocation(lp, "uInvCameraDelta"), 1, GL_FALSE, glm::value_ptr(invCamDelta));
+    glUniformMatrix4fv(ll.uLightVP, 1, GL_FALSE, glm::value_ptr(lightVP));
+    glUniformMatrix4fv(ll.uInvCameraDelta, 1, GL_FALSE, glm::value_ptr(invCamDelta));
 
     bool enhanced = config_.graphics.useEnhancedRenderer;
     glm::vec3 worldUp = glm::normalize(glm::vec3(worldToViewRot[1]));
-    glUniform1i(glGetUniformLocation(lp, "uSunShadows"), (enhanced && lightCfg.sunShadows && hasShadowBounds) ? 1 : 0);
-    glUniform3fv(glGetUniformLocation(lp, "uSunDir"), 1, glm::value_ptr(sunDir));
-    glUniform3fv(glGetUniformLocation(lp, "uWorldUp"), 1, glm::value_ptr(worldUp));
+    glUniform1i(ll.uSunShadows, (enhanced && lightCfg.sunShadows && hasShadowBounds) ? 1 : 0);
+    glUniform3fv(ll.uSunDir, 1, glm::value_ptr(sunDir));
+    glUniform3fv(ll.uWorldUp, 1, glm::value_ptr(worldUp));
     float closeT = std::clamp((focusZ - 2.5f) / 4.0f, 0.0f, 1.0f);
     float closeUpFade = (closeT * closeT * (3.0f - 2.0f * closeT)) * 0.45f + 0.55f;
-    glUniform1f(glGetUniformLocation(lp, "uShadowIntensity"), lightCfg.shadowIntensity * closeUpFade);
-    glUniform1f(glGetUniformLocation(lp, "uShadowBias"), lightCfg.shadowBias);
-    glUniform1f(glGetUniformLocation(lp, "uShadowRadius"), shadowRadius);
-    glUniform3fv(glGetUniformLocation(lp, "uShadowCenter"), 1, glm::value_ptr(shadowCenter));
-    glUniform1f(glGetUniformLocation(lp, "uSkyCutoffZ"), skyCutoffZ);
+    glUniform1f(ll.uShadowIntensity, lightCfg.shadowIntensity * closeUpFade);
+    glUniform1f(ll.uShadowBias, lightCfg.shadowBias);
+    glUniform1f(ll.uShadowRadius, shadowRadius);
+    glUniform3fv(ll.uShadowCenter, 1, glm::value_ptr(shadowCenter));
+    glUniform1f(ll.uSkyCutoffZ, skyCutoffZ);
 
-    glUniform1i(glGetUniformLocation(lp, "uRimLight"), (enhanced && lightCfg.rimLight) ? 1 : 0);
-    glUniform1f(glGetUniformLocation(lp, "uRimIntensity"), lightCfg.rimIntensity);
-    glUniform1f(glGetUniformLocation(lp, "uRimPower"), lightCfg.rimPower);
-    glUniform3fv(glGetUniformLocation(lp, "uRimColor"), 1, lightCfg.rimColor);
+    glUniform1i(ll.uRimLight, (enhanced && lightCfg.rimLight) ? 1 : 0);
+    glUniform1f(ll.uRimIntensity, lightCfg.rimIntensity);
+    glUniform1f(ll.uRimPower, lightCfg.rimPower);
+    glUniform3fv(ll.uRimColor, 1, lightCfg.rimColor);
 
-    glUniform1i(glGetUniformLocation(lp, "uBloomEnabled"), (enhanced && lightCfg.bloomEnabled) ? 1 : 0);
-    glUniform1f(glGetUniformLocation(lp, "uBloomIntensity"), lightCfg.bloomIntensity);
-    glUniform1f(glGetUniformLocation(lp, "uBloomThreshold"), lightCfg.bloomThreshold);
+    glUniform1i(ll.uBloomEnabled, (enhanced && lightCfg.bloomEnabled) ? 1 : 0);
+    glUniform1f(ll.uBloomIntensity, lightCfg.bloomIntensity);
+    glUniform1f(ll.uBloomThreshold, lightCfg.bloomThreshold);
 
-    glUniform1f(glGetUniformLocation(lp, "uSaturation"), enhanced ? lightCfg.saturation : 1.0f);
-    glUniform1f(glGetUniformLocation(lp, "uContrast"), enhanced ? lightCfg.contrast : 1.0f);
-    glUniform1f(glGetUniformLocation(lp, "uBrightness"), enhanced ? lightCfg.brightness : 1.0f);
+    glUniform1f(ll.uSaturation, enhanced ? lightCfg.saturation : 1.0f);
+    glUniform1f(ll.uContrast, enhanced ? lightCfg.contrast : 1.0f);
+    glUniform1f(ll.uBrightness, enhanced ? lightCfg.brightness : 1.0f);
 
-    glUniform1i(glGetUniformLocation(lp, "uVertexAO"), (enhanced && lightCfg.vertexAO) ? 1 : 0);
-    glUniform1f(glGetUniformLocation(lp, "uVertexAOIntensity"), lightCfg.vertexAOIntensity);
+    glUniform1i(ll.uVertexAO, (enhanced && lightCfg.vertexAO) ? 1 : 0);
+    glUniform1f(ll.uVertexAOIntensity, lightCfg.vertexAOIntensity);
 
     bool fogOn = (frame.dispCnt & (1u << 7)) != 0;
     float fogR = static_cast<float>(frame.fogColor & 0x1Fu) / 31.0f;
     float fogG = static_cast<float>((frame.fogColor >> 5) & 0x1Fu) / 31.0f;
     float fogB = static_cast<float>((frame.fogColor >> 10) & 0x1Fu) / 31.0f;
     float fogA = static_cast<float>((frame.fogColor >> 16) & 0x1Fu) / 31.0f;
-    glUniform1i(glGetUniformLocation(lp, "uFogEnableGlobal"), fogOn ? 1 : 0);
-    glUniform4f(glGetUniformLocation(lp, "uFogColor"), fogR, fogG, fogB, fogA);
-    glUniform1f(glGetUniformLocation(lp, "uFogStart"), 8.0f);
-    glUniform1f(glGetUniformLocation(lp, "uFogEnd"), 42.0f);
-    glUniform2f(glGetUniformLocation(lp, "uTexelSize"), 1.0f / width3D_, 1.0f / height3D_);
+    glUniform1i(ll.uFogEnableGlobal, fogOn ? 1 : 0);
+    glUniform4f(ll.uFogColor, fogR, fogG, fogB, fogA);
+    glUniform1f(ll.uFogStart, 8.0f);
+    glUniform1f(ll.uFogEnd, 42.0f);
+    glUniform2f(ll.uTexelSize, 1.0f / width3D_, 1.0f / height3D_);
 
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -1933,24 +1937,24 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glClear(GL_STENCIL_BUFFER_BIT);
         glStencilOp(GL_KEEP, GL_KEEP, GL_REPLACE);
 
-        GLuint tp = shaders_.transForwardProg;
-        glUseProgram(tp);
+        const auto& tl = shaders_.transLoc;
+        glUseProgram(shaders_.transForwardProg);
         glBindVertexArray(dynVAO_);
 
-        glUniformMatrix4fv(glGetUniformLocation(tp, "uModelView"), 1, GL_FALSE, glm::value_ptr(identity));
-        glUniform1i(glGetUniformLocation(tp, "uTex"), 0);
-        glUniform1i(glGetUniformLocation(tp, "uTexFilter"), enhanced ? static_cast<int>(config_.graphics.texFilter) : 0);
-        glUniform1i(glGetUniformLocation(tp, "uHighlightMode"), highlightMode);
-        glUniform3fv(glGetUniformLocation(tp, "uToonTable"), 32, glm::value_ptr(toonColors[0]));
-        glUniform1i(glGetUniformLocation(tp, "uAlphaTestEnable"), alphaTestEnable);
-        glUniform1f(glGetUniformLocation(tp, "uAlphaRef"), alphaRef);
-        glUniform1i(glGetUniformLocation(tp, "uFogEnableGlobal"), fogOn ? 1 : 0);
-        glUniform4f(glGetUniformLocation(tp, "uFogColor"), fogR, fogG, fogB, fogA);
-        glUniform1f(glGetUniformLocation(tp, "uFogStart"), 8.0f);
-        glUniform1f(glGetUniformLocation(tp, "uFogEnd"), 42.0f);
-        glUniform1f(glGetUniformLocation(tp, "uSaturation"), enhanced ? lightCfg.saturation : 1.0f);
-        glUniform1f(glGetUniformLocation(tp, "uContrast"), enhanced ? lightCfg.contrast : 1.0f);
-        glUniform1f(glGetUniformLocation(tp, "uBrightness"), enhanced ? lightCfg.brightness : 1.0f);
+        glUniformMatrix4fv(tl.uModelView, 1, GL_FALSE, glm::value_ptr(identity));
+        glUniform1i(tl.uTex, 0);
+        glUniform1i(tl.uTexFilter, enhanced ? static_cast<int>(config_.graphics.texFilter) : 0);
+        glUniform1i(tl.uHighlightMode, highlightMode);
+        glUniform3fv(tl.uToonTable, 32, glm::value_ptr(toonColors[0]));
+        glUniform1i(tl.uAlphaTestEnable, alphaTestEnable);
+        glUniform1f(tl.uAlphaRef, alphaRef);
+        glUniform1i(tl.uFogEnableGlobal, fogOn ? 1 : 0);
+        glUniform4f(tl.uFogColor, fogR, fogG, fogB, fogA);
+        glUniform1f(tl.uFogStart, 8.0f);
+        glUniform1f(tl.uFogEnd, 42.0f);
+        glUniform1f(tl.uSaturation, enhanced ? lightCfg.saturation : 1.0f);
+        glUniform1f(tl.uContrast, enhanced ? lightCfg.contrast : 1.0f);
+        glUniform1f(tl.uBrightness, enhanced ? lightCfg.brightness : 1.0f);
 
         glEnable(GL_POLYGON_OFFSET_FILL);
         for (const auto& b : transBatches_)
@@ -1967,18 +1971,18 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
             glm::mat4 proj = AdjustProjectionForWidescreen(b.projMatrix, b.isPerspective);
             glm::mat4 cd = b.isPerspective ? camDelta : identity;
-            glUniformMatrix4fv(glGetUniformLocation(tp, "uCameraDelta"), 1, GL_FALSE, glm::value_ptr(cd));
-            glUniformMatrix4fv(glGetUniformLocation(tp, "uProj"), 1, GL_FALSE, glm::value_ptr(proj));
-            glUniform1i(glGetUniformLocation(tp, "uHasTex"), b.texId != 0 ? 1 : 0);
-            glUniform1i(glGetUniformLocation(tp, "uTexReplaced"), b.texReplaced ? 1 : 0);
-            glUniform2f(glGetUniformLocation(tp, "uTexSize"), static_cast<float>(b.texW), static_cast<float>(b.texH));
-            glUniform1i(glGetUniformLocation(tp, "uWrapMode"), b.wrapMode);
-            glUniform1i(glGetUniformLocation(tp, "uPolyMode"), b.polyMode);
-            glUniform1i(glGetUniformLocation(tp, "uIsPerspective"), b.isPerspective ? 1 : 0);
-            glUniform1i(glGetUniformLocation(tp, "uFogEnable"), b.fogEnable ? 1 : 0);
-            glUniform1i(glGetUniformLocation(tp, "uUseWBuffer"), (b.isPerspective && b.wBuffer) ? 1 : 0);
-            glUniform1f(glGetUniformLocation(tp, "uWBufferRange"), wBufferRange);
-            glUniform1f(glGetUniformLocation(tp, "uDepthBias"), b.depthEqual ? 0.00030f : 0.00022f);
+            glUniformMatrix4fv(tl.uCameraDelta, 1, GL_FALSE, glm::value_ptr(cd));
+            glUniformMatrix4fv(tl.uProj, 1, GL_FALSE, glm::value_ptr(proj));
+            glUniform1i(tl.uHasTex, b.texId != 0 ? 1 : 0);
+            glUniform1i(tl.uTexReplaced, b.texReplaced ? 1 : 0);
+            glUniform2f(tl.uTexSize, static_cast<float>(b.texW), static_cast<float>(b.texH));
+            glUniform1i(tl.uWrapMode, b.wrapMode);
+            glUniform1i(tl.uPolyMode, b.polyMode);
+            glUniform1i(tl.uIsPerspective, b.isPerspective ? 1 : 0);
+            glUniform1i(tl.uFogEnable, b.fogEnable ? 1 : 0);
+            glUniform1i(tl.uUseWBuffer, (b.isPerspective && b.wBuffer) ? 1 : 0);
+            glUniform1f(tl.uWBufferRange, wBufferRange);
+            glUniform1f(tl.uDepthBias, b.depthEqual ? 0.00030f : 0.00022f);
 
             if (b.texId)
             {
@@ -2144,16 +2148,16 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     glDisable(GL_DEPTH_TEST);
     glDisable(GL_BLEND);
 
-    GLuint cp = shaders_.dsCompositeProg;
-    glUseProgram(cp);
+    const auto& cl = shaders_.dsCompLoc;
+    glUseProgram(shaders_.dsCompositeProg);
     glActiveTexture(GL_TEXTURE0); glBindTexture(GL_TEXTURE_2D, screenInputTex_);
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, lit3DTex_);
-    glUniform1i(glGetUniformLocation(cp, "uScreenTex"), 0);
-    glUniform1i(glGetUniformLocation(cp, "u3DTex"), 1);
-    glUniform1f(glGetUniformLocation(cp, "uAspectScale"), aspectScale);
-    glUniform1i(glGetUniformLocation(cp, "uHideHUD"), (freeCam_.enabled && freeCam_.hideHUD) ? 1 : 0);
-    glUniform1i(glGetUniformLocation(cp, "uHas3DGeometry"), active3D ? 1 : 0);
-    glUniform1i(glGetUniformLocation(cp, "uSmooth2D"), config_.graphics.texFilter != TexFilterMode::Nearest ? 1 : 0);
+    glUniform1i(cl.uScreenTex, 0);
+    glUniform1i(cl.u3DTex, 1);
+    glUniform1f(cl.uAspectScale, aspectScale);
+    glUniform1i(cl.uHideHUD, (freeCam_.enabled && freeCam_.hideHUD) ? 1 : 0);
+    glUniform1i(cl.uHas3DGeometry, active3D ? 1 : 0);
+    glUniform1i(cl.uSmooth2D, config_.graphics.texFilter != TexFilterMode::Nearest ? 1 : 0);
 
     glBindVertexArray(emptyVAO_);
 
@@ -2170,9 +2174,9 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     {
         glBindFramebuffer(GL_FRAMEBUFFER, topScreenFBO_);
         glViewport(0, 0, compTopW_, compTopH_);
-        glUniform1i(glGetUniformLocation(cp, "uScreenSelect"), 0);
-        glUniform1i(glGetUniformLocation(cp, "uIs3DScreen"), is3DTop ? 1 : 0);
-        glUniform1i(glGetUniformLocation(cp, "uWidescreen"),
+        glUniform1i(cl.uScreenSelect, 0);
+        glUniform1i(cl.uIs3DScreen, is3DTop ? 1 : 0);
+        glUniform1i(cl.uWidescreen,
                     (config_.display.widescreen3D && is3DTop && (mainIsTop || unifiedJoin)) ? 1 : 0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }
@@ -2181,9 +2185,9 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     {
         glBindFramebuffer(GL_FRAMEBUFFER, bottomScreenFBO_);
         glViewport(0, 0, compBotW_, compBotH_);
-        glUniform1i(glGetUniformLocation(cp, "uScreenSelect"), 1);
-        glUniform1i(glGetUniformLocation(cp, "uIs3DScreen"), is3DTop ? 0 : 1);
-        glUniform1i(glGetUniformLocation(cp, "uWidescreen"),
+        glUniform1i(cl.uScreenSelect, 1);
+        glUniform1i(cl.uIs3DScreen, is3DTop ? 0 : 1);
+        glUniform1i(cl.uWidescreen,
                     (config_.display.widescreen3D && !is3DTop && (!mainIsTop || unifiedJoin)) ? 1 : 0);
         glDrawArrays(GL_TRIANGLES, 0, 3);
     }

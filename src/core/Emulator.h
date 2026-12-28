@@ -70,7 +70,8 @@ public:
     bool InitializeAudio();
     void Shutdown();
 
-    bool LoadROM(const std::string& romPath);
+    bool LoadROM(const std::string& romPath, bool allowAutoResume = true);
+    bool LastLoadResumed() const { return lastLoadResumed_; }
     void UnloadROM();
     void Reset();
 
@@ -173,6 +174,7 @@ private:
 
     bool paused_ = false;
     bool fastForward_ = false;
+    bool lastLoadResumed_ = false;
     int stepFrames_ = 0;
     InputState currentInput_{};
 

@@ -152,6 +152,8 @@ int RunSelfTest(SDL_Window* window,
     namespace fs = std::filesystem;
     std::error_code ec;
     fs::create_directories(fs::u8path(outDir), ec);
+    config.saveResumeOnExit = false;
+    config.autoLoadResume = false;
 
     printf("[reDS SelfTest] GL Vendor:   %s\n", glGetString(GL_VENDOR));
     printf("[reDS SelfTest] GL Renderer: %s\n", glGetString(GL_RENDERER));
@@ -437,6 +439,7 @@ int RunRomTest(SDL_Window* window,
     std::error_code ec;
     fs::create_directories(fs::u8path(outDir), ec);
     config.saveResumeOnExit = false;
+    config.autoLoadResume = false;
 
     struct ScriptTouch { int x = 0, y = 0, f0 = 0, f1 = 0, keyBit = -1; };
     std::vector<ScriptTouch> touches;
@@ -650,6 +653,7 @@ int RunVerifyAll(SDL_Window* window,
     std::error_code ec;
     fs::create_directories(fs::u8path(outDir), ec);
     config.saveResumeOnExit = false;
+    config.autoLoadResume = false;
     emulator.SetSessionMuted(true);
 
     int winW = 0, winH = 0;
@@ -1014,21 +1018,28 @@ int main(int argc, char** argv)
     reDS::DisplayCompositor compositor;
     compositor.Initialize();
 
-    reDS::Emulator emulator(config, assets, packs, clips);
-    emulator.InitializeAudio();
-
     // Parse --muted / -m flag anywhere in argv so tests or muted launches stay 100% silent
     // without overwriting the user's saved config.sound.muted!
     std::vector<std::string> posArgs;
+    bool cliMuted = false;
     for (int i = 1; i < argc; ++i)
     {
         if (!argv[i]) continue;
         std::string a = argv[i];
         if (a == "--muted" || a == "-m")
-            emulator.SetSessionMuted(true);
+            cliMuted = true;
         else
             posArgs.push_back(a);
     }
+
+    bool isCliTestMode = !posArgs.empty() &&
+                         (posArgs[0] == "--self-test" || posArgs[0] == "--test-rom" || posArgs[0] == "--verify-all");
+
+    reDS::Emulator emulator(config, assets, packs, clips);
+    if (cliMuted || isCliTestMode)
+        emulator.SetSessionMuted(true);
+    if (!isCliTestMode)
+        emulator.InitializeAudio();
 
     reDS::AppUI ui(config, emulator, library, packs, assets, clips, compositor);
 
@@ -1040,6 +1051,7 @@ int main(int argc, char** argv)
         ImGui_ImplOpenGL3_Shutdown();
         ImGui_ImplSDL2_Shutdown();
         ImGui::DestroyContext();
+        glFinish();
         SDL_GL_DeleteContext(glCtx);
         SDL_DestroyWindow(window);
         SDL_Quit();
@@ -1548,6 +1560,7 @@ int main(int argc, char** argv)
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
 
+    glFinish();
     SDL_GL_DeleteContext(glCtx);
     SDL_DestroyWindow(window);
     SDL_Quit();

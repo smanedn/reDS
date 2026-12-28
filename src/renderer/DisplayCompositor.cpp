@@ -105,6 +105,16 @@ bool DisplayCompositor::Initialize()
 {
     blitProg_ = CompileProgramSimple(kQuadVS, kCardFS);
     glGenVertexArrays(1, &emptyVAO_);
+    if (blitProg_)
+    {
+        locTex_ = glGetUniformLocation(blitProg_, "uTex");
+        locUVRect_ = glGetUniformLocation(blitProg_, "uUVRect");
+        locSizePx_ = glGetUniformLocation(blitProg_, "uSizePx");
+        locRadiusPx_ = glGetUniformLocation(blitProg_, "uRadiusPx");
+        locOpacity_ = glGetUniformLocation(blitProg_, "uOpacity");
+        locBorderWidth_ = glGetUniformLocation(blitProg_, "uBorderWidth");
+        locBorderColor_ = glGetUniformLocation(blitProg_, "uBorderColor");
+    }
     return blitProg_ != 0;
 }
 
@@ -134,13 +144,13 @@ void DisplayCompositor::DrawCard(GLuint texId,
     glUseProgram(blitProg_);
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, texId);
-    glUniform1i(glGetUniformLocation(blitProg_, "uTex"), 0);
-    glUniform4fv(glGetUniformLocation(blitProg_, "uUVRect"), 1, glm::value_ptr(uvRect));
-    glUniform2f(glGetUniformLocation(blitProg_, "uSizePx"), rect.w, rect.h);
-    glUniform1f(glGetUniformLocation(blitProg_, "uRadiusPx"), radiusPx);
-    glUniform1f(glGetUniformLocation(blitProg_, "uOpacity"), opacity);
-    glUniform1f(glGetUniformLocation(blitProg_, "uBorderWidth"), borderWidth);
-    glUniform4fv(glGetUniformLocation(blitProg_, "uBorderColor"), 1, glm::value_ptr(borderColor));
+    glUniform1i(locTex_, 0);
+    glUniform4fv(locUVRect_, 1, glm::value_ptr(uvRect));
+    glUniform2f(locSizePx_, rect.w, rect.h);
+    glUniform1f(locRadiusPx_, radiusPx);
+    glUniform1f(locOpacity_, opacity);
+    glUniform1f(locBorderWidth_, borderWidth);
+    glUniform4fv(locBorderColor_, 1, glm::value_ptr(borderColor));
 
     glBindVertexArray(emptyVAO_);
     glDrawArrays(GL_TRIANGLES, 0, 3);

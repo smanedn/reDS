@@ -1481,6 +1481,132 @@ bool RemasterShaderSet::CompileAll(std::string& outError)
         if (!displayBlitProg) return false;
     }
 
+    auto cacheGBuffer = [](GLuint prog, GBufferLocs& l, bool withTess) {
+        l.uModelView = glGetUniformLocation(prog, "uModelView");
+        l.uCameraDelta = glGetUniformLocation(prog, "uCameraDelta");
+        l.uProj = glGetUniformLocation(prog, "uProj");
+        l.uTex = glGetUniformLocation(prog, "uTex");
+        l.uHasTex = glGetUniformLocation(prog, "uHasTex");
+        l.uTexReplaced = glGetUniformLocation(prog, "uTexReplaced");
+        l.uTexFilter = glGetUniformLocation(prog, "uTexFilter");
+        l.uTexSize = glGetUniformLocation(prog, "uTexSize");
+        l.uWrapMode = glGetUniformLocation(prog, "uWrapMode");
+        l.uPolyMode = glGetUniformLocation(prog, "uPolyMode");
+        l.uHighlightMode = glGetUniformLocation(prog, "uHighlightMode");
+        l.uToonTable = glGetUniformLocation(prog, "uToonTable");
+        l.uAlphaTestEnable = glGetUniformLocation(prog, "uAlphaTestEnable");
+        l.uAlphaRef = glGetUniformLocation(prog, "uAlphaRef");
+        l.uIsPerspective = glGetUniformLocation(prog, "uIsPerspective");
+        l.uFogEnable = glGetUniformLocation(prog, "uFogEnable");
+        l.uIsBillboard = glGetUniformLocation(prog, "uIsBillboard");
+        l.uUseWBuffer = glGetUniformLocation(prog, "uUseWBuffer");
+        l.uWBufferRange = glGetUniformLocation(prog, "uWBufferRange");
+        l.uDepthBias = glGetUniformLocation(prog, "uDepthBias");
+        if (withTess)
+        {
+            l.uTessLevel = glGetUniformLocation(prog, "uTessLevel");
+            l.uSmoothStrength = glGetUniformLocation(prog, "uSmoothStrength");
+            l.uMaxSmoothDisp = glGetUniformLocation(prog, "uMaxSmoothDisp");
+        }
+    };
+
+    shadowLoc.uLightVP = glGetUniformLocation(shadowProg, "uLightVP");
+    shadowLoc.uModelView = glGetUniformLocation(shadowProg, "uModelView");
+    shadowLoc.uTex = glGetUniformLocation(shadowProg, "uTex");
+    shadowLoc.uHasTex = glGetUniformLocation(shadowProg, "uHasTex");
+    shadowLoc.uTexReplaced = glGetUniformLocation(shadowProg, "uTexReplaced");
+    shadowLoc.uAlphaRef = glGetUniformLocation(shadowProg, "uAlphaRef");
+    shadowLoc.uTexSize = glGetUniformLocation(shadowProg, "uTexSize");
+    shadowLoc.uWrapMode = glGetUniformLocation(shadowProg, "uWrapMode");
+
+    cacheGBuffer(gbufferProg, gbufferLoc, false);
+    cacheGBuffer(gbufferTessProg, gbufferTessLoc, true);
+
+    transLoc.uModelView = glGetUniformLocation(transForwardProg, "uModelView");
+    transLoc.uCameraDelta = glGetUniformLocation(transForwardProg, "uCameraDelta");
+    transLoc.uProj = glGetUniformLocation(transForwardProg, "uProj");
+    transLoc.uTex = glGetUniformLocation(transForwardProg, "uTex");
+    transLoc.uHasTex = glGetUniformLocation(transForwardProg, "uHasTex");
+    transLoc.uTexReplaced = glGetUniformLocation(transForwardProg, "uTexReplaced");
+    transLoc.uTexFilter = glGetUniformLocation(transForwardProg, "uTexFilter");
+    transLoc.uTexSize = glGetUniformLocation(transForwardProg, "uTexSize");
+    transLoc.uWrapMode = glGetUniformLocation(transForwardProg, "uWrapMode");
+    transLoc.uPolyMode = glGetUniformLocation(transForwardProg, "uPolyMode");
+    transLoc.uHighlightMode = glGetUniformLocation(transForwardProg, "uHighlightMode");
+    transLoc.uToonTable = glGetUniformLocation(transForwardProg, "uToonTable");
+    transLoc.uAlphaTestEnable = glGetUniformLocation(transForwardProg, "uAlphaTestEnable");
+    transLoc.uAlphaRef = glGetUniformLocation(transForwardProg, "uAlphaRef");
+    transLoc.uIsPerspective = glGetUniformLocation(transForwardProg, "uIsPerspective");
+    transLoc.uFogEnable = glGetUniformLocation(transForwardProg, "uFogEnable");
+    transLoc.uUseWBuffer = glGetUniformLocation(transForwardProg, "uUseWBuffer");
+    transLoc.uWBufferRange = glGetUniformLocation(transForwardProg, "uWBufferRange");
+    transLoc.uDepthBias = glGetUniformLocation(transForwardProg, "uDepthBias");
+    transLoc.uFogEnableGlobal = glGetUniformLocation(transForwardProg, "uFogEnableGlobal");
+    transLoc.uFogColor = glGetUniformLocation(transForwardProg, "uFogColor");
+    transLoc.uFogStart = glGetUniformLocation(transForwardProg, "uFogStart");
+    transLoc.uFogEnd = glGetUniformLocation(transForwardProg, "uFogEnd");
+    transLoc.uSaturation = glGetUniformLocation(transForwardProg, "uSaturation");
+    transLoc.uContrast = glGetUniformLocation(transForwardProg, "uContrast");
+    transLoc.uBrightness = glGetUniformLocation(transForwardProg, "uBrightness");
+
+    aoLoc.uNormalTex = glGetUniformLocation(aoProg, "uNormalTex");
+    aoLoc.uViewPosTex = glGetUniformLocation(aoProg, "uViewPosTex");
+    aoLoc.uAOMode = glGetUniformLocation(aoProg, "uAOMode");
+    aoLoc.uAODistance = glGetUniformLocation(aoProg, "uAODistance");
+    aoLoc.uAOIntensity = glGetUniformLocation(aoProg, "uAOIntensity");
+    aoLoc.uSkyCutoffZ = glGetUniformLocation(aoProg, "uSkyCutoffZ");
+    aoLoc.uFocusZ = glGetUniformLocation(aoProg, "uFocusZ");
+    aoLoc.uScreenSize = glGetUniformLocation(aoProg, "uScreenSize");
+
+    aoBlurLoc.uAOTex = glGetUniformLocation(aoBlurProg, "uAOTex");
+    aoBlurLoc.uViewPosTex = glGetUniformLocation(aoBlurProg, "uViewPosTex");
+    aoBlurLoc.uFocusZ = glGetUniformLocation(aoBlurProg, "uFocusZ");
+    aoBlurLoc.uTexelSize = glGetUniformLocation(aoBlurProg, "uTexelSize");
+
+    lightingLoc.uAlbedoTex = glGetUniformLocation(lightingProg, "uAlbedoTex");
+    lightingLoc.uNormalTex = glGetUniformLocation(lightingProg, "uNormalTex");
+    lightingLoc.uViewPosTex = glGetUniformLocation(lightingProg, "uViewPosTex");
+    lightingLoc.uMaterialTex = glGetUniformLocation(lightingProg, "uMaterialTex");
+    lightingLoc.uAOTex = glGetUniformLocation(lightingProg, "uAOTex");
+    lightingLoc.uShadowMap = glGetUniformLocation(lightingProg, "uShadowMap");
+    lightingLoc.uLightVP = glGetUniformLocation(lightingProg, "uLightVP");
+    lightingLoc.uInvCameraDelta = glGetUniformLocation(lightingProg, "uInvCameraDelta");
+    lightingLoc.uSunShadows = glGetUniformLocation(lightingProg, "uSunShadows");
+    lightingLoc.uSunDir = glGetUniformLocation(lightingProg, "uSunDir");
+    lightingLoc.uWorldUp = glGetUniformLocation(lightingProg, "uWorldUp");
+    lightingLoc.uShadowIntensity = glGetUniformLocation(lightingProg, "uShadowIntensity");
+    lightingLoc.uShadowBias = glGetUniformLocation(lightingProg, "uShadowBias");
+    lightingLoc.uShadowRadius = glGetUniformLocation(lightingProg, "uShadowRadius");
+    lightingLoc.uShadowCenter = glGetUniformLocation(lightingProg, "uShadowCenter");
+    lightingLoc.uSkyCutoffZ = glGetUniformLocation(lightingProg, "uSkyCutoffZ");
+    lightingLoc.uRimLight = glGetUniformLocation(lightingProg, "uRimLight");
+    lightingLoc.uRimIntensity = glGetUniformLocation(lightingProg, "uRimIntensity");
+    lightingLoc.uRimPower = glGetUniformLocation(lightingProg, "uRimPower");
+    lightingLoc.uRimColor = glGetUniformLocation(lightingProg, "uRimColor");
+    lightingLoc.uBloomEnabled = glGetUniformLocation(lightingProg, "uBloomEnabled");
+    lightingLoc.uBloomIntensity = glGetUniformLocation(lightingProg, "uBloomIntensity");
+    lightingLoc.uBloomThreshold = glGetUniformLocation(lightingProg, "uBloomThreshold");
+    lightingLoc.uSaturation = glGetUniformLocation(lightingProg, "uSaturation");
+    lightingLoc.uContrast = glGetUniformLocation(lightingProg, "uContrast");
+    lightingLoc.uBrightness = glGetUniformLocation(lightingProg, "uBrightness");
+    lightingLoc.uVertexAO = glGetUniformLocation(lightingProg, "uVertexAO");
+    lightingLoc.uVertexAOIntensity = glGetUniformLocation(lightingProg, "uVertexAOIntensity");
+    lightingLoc.uFogEnableGlobal = glGetUniformLocation(lightingProg, "uFogEnableGlobal");
+    lightingLoc.uFogColor = glGetUniformLocation(lightingProg, "uFogColor");
+    lightingLoc.uFogStart = glGetUniformLocation(lightingProg, "uFogStart");
+    lightingLoc.uFogEnd = glGetUniformLocation(lightingProg, "uFogEnd");
+    lightingLoc.uTexelSize = glGetUniformLocation(lightingProg, "uTexelSize");
+
+    dsCompLoc.uScreenTex = glGetUniformLocation(dsCompositeProg, "uScreenTex");
+    dsCompLoc.u3DTex = glGetUniformLocation(dsCompositeProg, "u3DTex");
+    dsCompLoc.uAspectScale = glGetUniformLocation(dsCompositeProg, "uAspectScale");
+    dsCompLoc.uHideHUD = glGetUniformLocation(dsCompositeProg, "uHideHUD");
+    dsCompLoc.uHas3DGeometry = glGetUniformLocation(dsCompositeProg, "uHas3DGeometry");
+    dsCompLoc.uSmooth2D = glGetUniformLocation(dsCompositeProg, "uSmooth2D");
+    dsCompLoc.uScreenSelect = glGetUniformLocation(dsCompositeProg, "uScreenSelect");
+    dsCompLoc.uIs3DScreen = glGetUniformLocation(dsCompositeProg, "uIs3DScreen");
+    dsCompLoc.uWidescreen = glGetUniformLocation(dsCompositeProg, "uWidescreen");
+
     return true;
 }
 
@@ -1496,6 +1622,14 @@ void RemasterShaderSet::DestroyAll()
     del(lightingProg);
     del(dsCompositeProg);
     del(displayBlitProg);
+    shadowLoc = {};
+    gbufferLoc = {};
+    gbufferTessLoc = {};
+    transLoc = {};
+    aoLoc = {};
+    aoBlurLoc = {};
+    lightingLoc = {};
+    dsCompLoc = {};
 }
 
 } // namespace reDS
