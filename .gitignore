@@ -42,7 +42,10 @@ videoTest/
 # Local runtime config & third-party binaries
 melonDS-1.1-windows-x86_64/
 reds_config.json
+reDS_config.json
 imgui.ini
+release/
+*.zip
 
 # OS junk
 .DS_Store
