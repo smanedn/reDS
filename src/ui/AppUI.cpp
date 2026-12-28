@@ -1971,6 +1971,40 @@ void AppUI::RenderTabSystem()
     ch |= UI::SettingToggleRow("Save Resume state on exit", "Automatically writes resume.mln on quit", &config_.saveResumeOnExit);
     ch |= UI::SettingToggleRow("Auto-load Resume on Play", "Automatically restores resume.mln when launching a game", &config_.autoLoadResume);
     ch |= UI::SettingToggleRow("Auto-load Remaster Pack", "Automatically applies packs/<ID>/pack.json", &config_.autoLoadRemasterPack);
+
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::Spacing();
+    if (UI::GetFonts().bold) ImGui::PushFont(UI::GetFonts().bold);
+    ImGui::TextUnformatted("CPU Emulation (ARM JIT)");
+    if (UI::GetFonts().bold) ImGui::PopFont();
+#ifdef JIT_ENABLED
+    if (UI::SettingToggleRow("ARM JIT Recompiler", "High-speed native ARM9/ARM7 dynamic recompiler", &config_.enableJIT))
+    {
+        emulator_.ApplyJITSettings();
+        ch = true;
+    }
+    if (config_.enableJIT)
+    {
+        if (UI::SettingToggleRow("JIT Fast Memory", "Direct virtual memory mapping (faster; disable if debugging crashes)", &config_.jitFastMemory))
+        {
+            emulator_.ApplyJITSettings();
+            ch = true;
+        }
+    }
+    if (emulator_.IsLoaded())
+    {
+        ImGui::TextColored(emulator_.IsJITActive() ? ImVec4(0.18f, 0.62f, 0.32f, 1.0f) : pal.textSecondary,
+                           "Status: %s", emulator_.IsJITActive() ? "Active (ARM JIT)" : "Active (Interpreter)");
+    }
+    else
+    {
+        ImGui::TextColored(pal.textSecondary, "Status: %s (applies on launch)",
+                           config_.enableJIT ? "ARM JIT enabled" : "Interpreter mode");
+    }
+#else
+    ImGui::TextColored(pal.textSecondary, "Status: Compiled without JIT (Interpreter only)");
+#endif
     UI::EndGlassCard();
 
     ImGui::SameLine(0, 16);

@@ -127,8 +127,10 @@ public:
     melonDS::NDS* GetNDS() const { return nds_.get(); }
     bool Is3DOnTopScreen() const;
 
-    // Audio updates
+    // Audio & CPU JIT updates
     void ApplyAudioSettings();
+    void ApplyJITSettings();
+    bool IsJITActive() const;
     void SetSessionMuted(bool muted) { sessionMuted_ = muted; }
     bool IsSessionMuted() const { return sessionMuted_; }
     void SetAudioPaused(bool paused) { audioPaused_ = paused; }

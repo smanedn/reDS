@@ -26,10 +26,23 @@ endif()
 # ------------------------------------------------------------------------------
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/third_party/melonDS/cmake")
 
+# Detect host/target architecture for melonDS ARM JIT
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|x86_64|X64")
+    set(ARCHITECTURE "x86_64" CACHE STRING "" FORCE)
+    add_compile_definitions(ARCHITECTURE_x86_64=1)
+elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "ARM64|aarch64|AARCH64")
+    set(ARCHITECTURE "ARM64" CACHE STRING "" FORCE)
+    add_compile_definitions(ARCHITECTURE_ARM64=1)
+endif()
+
 set(DIRENT_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/third_party/dirent/include" CACHE PATH "" FORCE)
 set(ENABLE_OGLRENDERER ON CACHE BOOL "" FORCE)
 set(ENABLE_GDBSTUB OFF CACHE BOOL "" FORCE)
-set(ENABLE_JIT OFF CACHE BOOL "" FORCE)
+if(ARCHITECTURE STREQUAL "x86_64" OR ARCHITECTURE STREQUAL "ARM64")
+    set(ENABLE_JIT ON CACHE BOOL "" FORCE)
+else()
+    set(ENABLE_JIT OFF CACHE BOOL "" FORCE)
+endif()
 set(BUILD_QT_SDL OFF CACHE BOOL "" FORCE)
 set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
 

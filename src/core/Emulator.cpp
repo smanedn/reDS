@@ -362,6 +362,35 @@ void Emulator::ApplyAudioSettings()
     nds_->SPU.SetInterpolation(interp);
 }
 
+bool Emulator::IsJITActive() const
+{
+#ifdef JIT_ENABLED
+    return nds_ && nds_->IsJITEnabled();
+#else
+    return false;
+#endif
+}
+
+void Emulator::ApplyJITSettings()
+{
+#ifdef JIT_ENABLED
+    if (!nds_) return;
+    if (config_.enableJIT)
+    {
+        melonDS::JITArgs jitArgs{};
+        jitArgs.MaxBlockSize = 32;
+        jitArgs.LiteralOptimizations = true;
+        jitArgs.BranchOptimizations = true;
+        jitArgs.FastMemory = config_.jitFastMemory;
+        nds_->SetJITArgs(jitArgs);
+    }
+    else
+    {
+        nds_->SetJITArgs(std::nullopt);
+    }
+#endif
+}
+
 bool Emulator::LoadROM(const std::string& romPath, bool allowAutoResume)
 {
     lastLoadResumed_ = false;
@@ -421,6 +450,21 @@ bool Emulator::LoadROM(const std::string& romPath, bool allowAutoResume)
     melonDS::NDSArgs args{};
     args.OutputSampleRate = obtainedSampleRate_;
     args.Interpolation = static_cast<melonDS::AudioInterpolation>(std::clamp(config_.sound.interpolation, 0, 4));
+#ifdef JIT_ENABLED
+    if (config_.enableJIT)
+    {
+        melonDS::JITArgs jitArgs{};
+        jitArgs.MaxBlockSize = 32;
+        jitArgs.LiteralOptimizations = true;
+        jitArgs.BranchOptimizations = true;
+        jitArgs.FastMemory = config_.jitFastMemory;
+        args.JIT = jitArgs;
+    }
+    else
+    {
+        args.JIT = std::nullopt;
+    }
+#endif
 
     if (!config_.bios9Path.empty())
     {

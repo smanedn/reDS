@@ -57,7 +57,7 @@ if (-not (Test-Path "build")) {
 $cfgLog = "build\cmake_cfg.log"
 $cfgErr = "build\cmake_cfg.err"
 
-$cfgArgs = "-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$BuildType -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT= `"-DCMAKE_C_COMPILER=$msvcBin\cl.exe`" `"-DCMAKE_CXX_COMPILER=$msvcBin\cl.exe`" `"-DCMAKE_MAKE_PROGRAM=$ninjaBin`""
+$cfgArgs = "-S . -B build -G Ninja -DCMAKE_BUILD_TYPE=$BuildType -DCMAKE_POLICY_DEFAULT_CMP0141=NEW -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT= `"-DCMAKE_C_COMPILER=$msvcBin\cl.exe`" `"-DCMAKE_CXX_COMPILER=$msvcBin\cl.exe`" `"-DCMAKE_ASM_MASM_COMPILER=$msvcBin\ml64.exe`" `"-DCMAKE_MAKE_PROGRAM=$ninjaBin`""
 $p1 = Start-Process -FilePath $cmakeBin -ArgumentList $cfgArgs -NoNewWindow -PassThru -RedirectStandardOutput $cfgLog -RedirectStandardError $cfgErr
 $null = $p1.Handle
 $p1.WaitForExit()

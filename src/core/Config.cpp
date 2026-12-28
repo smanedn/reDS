@@ -53,6 +53,8 @@ bool AppConfig::Load(const std::string& path)
         autoLoadRemasterPack = j.value("autoLoadRemasterPack", autoLoadRemasterPack);
         saveResumeOnExit = j.value("saveResumeOnExit", saveResumeOnExit);
         autoLoadResume = j.value("autoLoadResume", autoLoadResume);
+        enableJIT = j.value("enableJIT", enableJIT);
+        jitFastMemory = j.value("jitFastMemory", jitFastMemory);
         darkTheme = j.value("darkTheme", darkTheme);
         uiCursorColor = std::clamp(j.value("uiCursorColor", uiCursorColor), 0, 3);
 
@@ -175,6 +177,8 @@ bool AppConfig::Save(const std::string& path) const
     j["autoLoadRemasterPack"] = autoLoadRemasterPack;
     j["saveResumeOnExit"] = saveResumeOnExit;
     j["autoLoadResume"] = autoLoadResume;
+    j["enableJIT"] = enableJIT;
+    j["jitFastMemory"] = jitFastMemory;
     j["darkTheme"] = darkTheme;
     j["uiCursorColor"] = uiCursorColor;
 

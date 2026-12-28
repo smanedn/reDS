@@ -37,6 +37,7 @@ namespace melonDS
     - remove operations don't preserve order, but O(1)!
 */
 #ifdef _MSC_VER
+#pragma pack(push, 1)
 template<typename T>
 struct TinyVector
 #else
@@ -137,6 +138,9 @@ struct __attribute__((packed)) TinyVector
         return Data[index];
     }
 };
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
 }
 
 #endif //MELONDS_TINYVECTOR_H

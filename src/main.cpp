@@ -632,8 +632,9 @@ int RunRomTest(SDL_Window* window,
     }
 
     double elapsed = static_cast<double>(SDL_GetPerformanceCounter() - t0) / freq;
-    printf("[reDS RomTest] Completed %d frames in %.2fs (avg %.1f FPS)\n",
-           totalFrames, elapsed, totalFrames / std::max(elapsed, 0.001));
+    printf("[reDS RomTest] Completed %d frames in %.2fs (avg %.1f FPS) | JIT=%s\n",
+           totalFrames, elapsed, totalFrames / std::max(elapsed, 0.001),
+           emulator.IsJITActive() ? "ON" : "OFF");
     return 0;
 }
 
@@ -918,7 +919,9 @@ int RunVerifyAll(SDL_Window* window,
     }
 
     GLenum err = glGetError();
-    printf("[reDS VerifyAll] Final glGetError() = 0x%X (%s)\n", err, err == GL_NO_ERROR ? "PASS" : "FAIL");
+    printf("[reDS VerifyAll] Final glGetError() = 0x%X (%s) | JIT=%s\n",
+           err, err == GL_NO_ERROR ? "PASS" : "FAIL",
+           emulator.IsJITActive() ? "ON" : "OFF");
     if (err != GL_NO_ERROR) return 16;
     printf("[reDS VerifyAll] ALL 6 SUBSYSTEM SUITES PASSED!\n");
     return 0;

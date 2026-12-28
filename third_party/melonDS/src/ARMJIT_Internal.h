@@ -74,11 +74,20 @@ struct FetchedInstr
 };
 
 // size should be 16 bytes because I'm to lazy to use mul and whatnot
+#ifdef _MSC_VER
+#pragma pack(push, 1)
+struct AddressRange
+#else
 struct __attribute__((packed)) AddressRange
+#endif
 {
     TinyVector<JitBlock*> Blocks;
     u32 Code;
 };
+#ifdef _MSC_VER
+#pragma pack(pop)
+#endif
+static_assert(sizeof(AddressRange) == 16, "AddressRange must be 16 bytes");
 
 
 typedef void (*InterpreterFunc)(ARM* cpu);

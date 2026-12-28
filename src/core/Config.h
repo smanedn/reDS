@@ -150,6 +150,8 @@ struct AppConfig
     bool autoLoadRemasterPack = true;
     bool saveResumeOnExit = true;
     bool autoLoadResume = true;
+    bool enableJIT = true;
+    bool jitFastMemory = true;
     bool darkTheme = false; // Light Koji theme by default!
     int uiCursorColor = 0;  // 0=Koji Gradient, 1=3DS Blue, 2=Sunset, 3=Mint
 

@@ -101,7 +101,11 @@ if (ENABLE_OGLRENDERER)
 endif()
 
 if (ENABLE_JIT)
-    enable_language(ASM)
+    if (MSVC)
+        enable_language(ASM_MASM)
+    else()
+        enable_language(ASM)
+    endif()
 
     target_sources(core PRIVATE
         ARM_InstrInfo.cpp
@@ -113,8 +117,12 @@ if (ENABLE_JIT)
         dolphin/CommonFuncs.cpp)
     
     if (WIN32)
-        # Required for memory mapping-related functions introduced in Windows 8
-        target_compile_definitions(core PRIVATE -D_WIN32_WINNT=_WIN32_WINNT_WIN8)
+        # Required for memory mapping-related functions (VirtualAlloc2/MapViewOfFile3 require Win10 SDK structs on MSVC)
+        if (MSVC)
+            target_compile_definitions(core PRIVATE -D_WIN32_WINNT=_WIN32_WINNT_WIN10)
+        else()
+            target_compile_definitions(core PRIVATE -D_WIN32_WINNT=_WIN32_WINNT_WIN8)
+        endif()
         target_link_libraries(core PRIVATE onecore)
     endif()
 
@@ -123,6 +131,12 @@ if (ENABLE_JIT)
     endif()
 
     if (ARCHITECTURE STREQUAL x86_64)
+        if (MSVC)
+            set(ARMJIT_X64_LINKAGE "${CMAKE_SOURCE_DIR}/src/platform/ARMJIT_Linkage_msvc.asm")
+        else()
+            set(ARMJIT_X64_LINKAGE ARMJIT_x64/ARMJIT_Linkage.S)
+        endif()
+
         target_sources(core PRIVATE
             dolphin/x64ABI.cpp
             dolphin/x64CPUDetect.cpp
@@ -133,7 +147,7 @@ if (ENABLE_JIT)
             ARMJIT_x64/ARMJIT_LoadStore.cpp
             ARMJIT_x64/ARMJIT_Branch.cpp
 
-            ARMJIT_x64/ARMJIT_Linkage.S)
+            ${ARMJIT_X64_LINKAGE})
     endif()
     if (ARCHITECTURE STREQUAL ARM64)
         target_sources(core PRIVATE
