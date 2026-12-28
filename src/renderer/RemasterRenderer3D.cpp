@@ -741,6 +741,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
 
     // Compute scale-invariant gameplay focal depth with temporal smoothing (snap on scene cuts!)
     float rawFocusZ = 10.0f;
+    float maxSampleZ = 0.0f;
     {
         std::vector<float> zSamples;
         zSamples.reserve(frame.polygons.size());
@@ -752,14 +753,17 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             for (uint32_t i = 0; i < poly.numVerts; ++i)
                 zc += std::fabs(poly.verts[i].viewPos.z);
             zc /= std::max<uint32_t>(poly.numVerts, 1u);
-            if (std::isfinite(zc) && zc > 0.05f && zc < 500.0f)
+            if (std::isfinite(zc) && zc > 0.05f && zc < 4000.0f)
+            {
                 zSamples.push_back(zc);
+                maxSampleZ = std::max(maxSampleZ, zc);
+            }
         }
         if (!zSamples.empty())
         {
             size_t nth = zSamples.size() * 35 / 100;
             std::nth_element(zSamples.begin(), zSamples.begin() + nth, zSamples.end());
-            rawFocusZ = std::clamp(zSamples[nth], 2.0f, 120.0f);
+            rawFocusZ = std::clamp(zSamples[nth], 1.5f, 2000.0f);
         }
     }
     if (std::fabs(rawFocusZ - smoothedFocusZ_) > smoothedFocusZ_ * 0.45f)
@@ -767,10 +771,13 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     else
         smoothedFocusZ_ = smoothedFocusZ_ * 0.88f + rawFocusZ * 0.12f;
     float focusZ = smoothedFocusZ_;
-    float skyCutoffZ = std::max(focusZ * 2.2f, 18.0f);
+    float skyCutoffZ = std::max(focusZ * 2.4f, 18.0f);
+    float wBufferRange = std::max({focusZ * 12.0f, maxSampleZ * 1.25f, 64.0f});
     glm::mat4 wsProj = AdjustProjectionForWidescreen(frame.mainProjMatrix, frame.hasPerspectiveGeometry);
     float wsHalfW = focusZ / std::max(std::fabs(wsProj[0][0]), 0.35f);
     float wsHalfH = focusZ / std::max(std::fabs(wsProj[1][1]), 0.35f);
+    float posTol = std::clamp(focusZ * 0.006f, 0.05f, 1.2f);
+    bool frameHasWBuffer = false;
 
     // Update Object Tracking Engine once per flushed 3D frame
     if (config_.graphics.objectTracking && frame.frameIndex != lastTrackedFrameIndex_)
@@ -904,7 +911,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                     auto& vm = vertMotionMap[key];
                     if (vm.count == 0)
                         vm.firstDelta = d;
-                    else if (glm::length(d - vm.firstDelta) > 0.08f)
+                    else if (glm::length(d - vm.firstDelta) > posTol)
                         vm.conflicted = true;
                     vm.deltaSum += d;
                     ++vm.count;
@@ -937,7 +944,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                         glm::vec3 d = it->second.deltaSum / static_cast<float>(it->second.count);
                         if (cleanCount == 0)
                             refDelta = d;
-                        else if (glm::length(d - refDelta) > 0.10f)
+                        else if (glm::length(d - refDelta) > posTol)
                             agree = false;
                         avgSum += d;
                         ++cleanCount;
@@ -955,7 +962,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                             auto& pm = propMap[key];
                             if (pm.count == 0)
                                 pm.firstDelta = propDelta;
-                            else if (glm::length(propDelta - pm.firstDelta) > 0.08f)
+                            else if (glm::length(propDelta - pm.firstDelta) > posTol)
                                 pm.conflicted = true;
                             pm.deltaSum += propDelta;
                             ++pm.count;
@@ -1016,7 +1023,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                     auto& sm = stage2MotionMap[key];
                     if (sm.count == 0)
                         sm.firstDelta = objDelta;
-                    else if (glm::length(objDelta - sm.firstDelta) > 0.05f)
+                    else if (glm::length(objDelta - sm.firstDelta) > posTol)
                         sm.conflicted = true;
                     sm.deltaSum += objDelta;
                     ++sm.count;
@@ -1145,10 +1152,11 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             float boundLimitZ = std::min(skyCutoffZ, focusZ * 1.75f);
             float boundLimitX = std::max(wsHalfW * 1.65f, 16.0f);
             float boundLimitY = std::max(wsHalfH * 1.65f, 14.0f);
+            float fallbackLimitZ = std::max(focusZ * 8.0f, 500.0f);
             for (uint32_t i = 0; i < poly.numVerts; ++i)
             {
                 const glm::vec3& p = poly.verts[i].viewPos;
-                if (std::isfinite(p.x) && std::fabs(p.z) < 250.0f)
+                if (std::isfinite(p.x) && std::fabs(p.z) < fallbackLimitZ)
                 {
                     fallbackMin = glm::min(fallbackMin, p);
                     fallbackMax = glm::max(fallbackMax, p);
@@ -1381,6 +1389,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             }
         }
 
+        if (poly.isPerspective && !poly.translucent && poly.wBuffer)
+            frameHasWBuffer = true;
+
         DrawBatch batch{};
         batch.firstVertex = static_cast<uint32_t>(stagedVerts_.size());
         batch.texId = texId;
@@ -1398,6 +1409,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         batch.transDepthWrite = poly.transDepthWrite;
         batch.isDistant = polyIsDistant;
         batch.castsShadow = castsShadow;
+        batch.wBuffer = poly.wBuffer;
         batch.polyID = poly.polyID;
         batch.projMatrix = poly.projMatrix;
 
@@ -1439,6 +1451,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
                 prev.transDepthWrite == batch.transDepthWrite &&
                 prev.isDistant == batch.isDistant &&
                 prev.castsShadow == batch.castsShadow &&
+                prev.wBuffer == batch.wBuffer &&
                 prev.polyID == batch.polyID &&
                 prev.firstVertex + prev.vertexCount == batch.firstVertex &&
                 std::memcmp(glm::value_ptr(prev.projMatrix), glm::value_ptr(batch.projMatrix), sizeof(glm::mat4)) == 0)
@@ -1495,16 +1508,16 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         }
         shadowCenter = glm::vec3(0.0f, smoothedShadowCenterY_, -focusZ);
 
-        float neededRad = std::clamp(std::hypot(wsHalfW, wsHalfH) * 1.45f, 8.0f, 128.0f);
+        float neededRad = std::clamp(std::hypot(wsHalfW, wsHalfH) * 1.45f, 4.0f, 2048.0f);
         float pot = 8.0f;
-        while (pot < neededRad && pot < 128.0f) pot *= 2.0f;
+        while (pot < neededRad && pot < 2048.0f) pot *= 2.0f;
         if (smoothedShadowRadius_ < 4.0f ||
             neededRad > smoothedShadowRadius_ * 0.96f ||
             neededRad < smoothedShadowRadius_ * 0.38f)
         {
             smoothedShadowRadius_ = pot;
         }
-        shadowRadius = std::clamp(smoothedShadowRadius_, 8.0f, 128.0f);
+        shadowRadius = std::clamp(smoothedShadowRadius_, 8.0f, 2048.0f);
 
         glm::vec3 up = (std::fabs(sunDir.y) > 0.95f) ? glm::vec3(0.0f, 0.0f, 1.0f) : glm::vec3(0.0f, 1.0f, 0.0f);
         glm::mat4 lightView = glm::lookAt(shadowCenter + sunDir * shadowRadius * 2.0f, shadowCenter, up);
@@ -1666,7 +1679,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             else
             {
                 glDisable(GL_POLYGON_OFFSET_FILL);
-                glDepthFunc(GL_LEQUAL);
+                glDepthFunc(GL_LESS);
             }
 
             glm::mat4 proj = AdjustProjectionForWidescreen(b.projMatrix, b.isPerspective);
@@ -1690,6 +1703,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             glUniform1i(glGetUniformLocation(prog, "uIsPerspective"), b.isPerspective ? 1 : 0);
             glUniform1i(glGetUniformLocation(prog, "uFogEnable"), b.fogEnable ? 1 : 0);
             glUniform1i(glGetUniformLocation(prog, "uIsBillboard"), 0);
+            glUniform1i(glGetUniformLocation(prog, "uUseWBuffer"), (b.isPerspective && b.wBuffer) ? 1 : 0);
+            glUniform1f(glGetUniformLocation(prog, "uWBufferRange"), wBufferRange);
+            glUniform1f(glGetUniformLocation(prog, "uDepthBias"), b.depthEqual ? 0.00018f : 0.0f);
 
             if (b.texId)
             {
@@ -1703,6 +1719,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             {
                 glUniform1f(glGetUniformLocation(prog, "uTessLevel"), static_cast<float>(std::clamp(lightCfg.smoothSubdivision, 1, 16)));
                 glUniform1f(glGetUniformLocation(prog, "uSmoothStrength"), lightCfg.smoothStrength);
+                glUniform1f(glGetUniformLocation(prog, "uMaxSmoothDisp"), std::clamp(focusZ * 0.002f, 0.022f, 0.50f));
                 glPatchParameteri(GL_PATCH_VERTICES, 3);
                 glDrawArrays(GL_PATCHES, b.firstVertex, b.vertexCount);
             }
@@ -1734,6 +1751,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glUniform1f(glGetUniformLocation(prog, "uAlphaRef"), std::max(alphaRef, 0.25f));
         glUniform1i(glGetUniformLocation(prog, "uIsPerspective"), 1);
         glUniform1i(glGetUniformLocation(prog, "uIsBillboard"), 1);
+        glUniform1i(glGetUniformLocation(prog, "uUseWBuffer"), frameHasWBuffer ? 1 : 0);
+        glUniform1f(glGetUniformLocation(prog, "uWBufferRange"), wBufferRange);
+        glUniform1f(glGetUniformLocation(prog, "uDepthBias"), 0.0f);
         glUniform1i(glGetUniformLocation(prog, "uTexFilter"), static_cast<int>(config_.graphics.texFilter));
         glUniformMatrix4fv(glGetUniformLocation(prog, "uCameraDelta"), 1, GL_FALSE, glm::value_ptr(camDelta));
 
@@ -1772,6 +1792,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
         glUniform1f(glGetUniformLocation(prog, "uAlphaRef"), alphaRef);
         glUniform1i(glGetUniformLocation(prog, "uIsPerspective"), 1);
         glUniform1i(glGetUniformLocation(prog, "uIsBillboard"), 0);
+        glUniform1i(glGetUniformLocation(prog, "uUseWBuffer"), frameHasWBuffer ? 1 : 0);
+        glUniform1f(glGetUniformLocation(prog, "uWBufferRange"), wBufferRange);
+        glUniform1f(glGetUniformLocation(prog, "uDepthBias"), 0.0f);
         glUniform1i(glGetUniformLocation(prog, "uTexReplaced"), 1);
         glUniformMatrix4fv(glGetUniformLocation(prog, "uCameraDelta"), 1, GL_FALSE, glm::value_ptr(camDelta));
 
@@ -1810,6 +1833,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glUniform1f(glGetUniformLocation(shaders_.aoProg, "uAODistance"), lightCfg.aoDistance);
     glUniform1f(glGetUniformLocation(shaders_.aoProg, "uAOIntensity"), lightCfg.aoIntensity);
     glUniform1f(glGetUniformLocation(shaders_.aoProg, "uSkyCutoffZ"), skyCutoffZ);
+    glUniform1f(glGetUniformLocation(shaders_.aoProg, "uFocusZ"), focusZ);
     glUniform2f(glGetUniformLocation(shaders_.aoProg, "uScreenSize"), static_cast<float>(width3D_), static_cast<float>(height3D_));
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -1819,6 +1843,7 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
     glActiveTexture(GL_TEXTURE1); glBindTexture(GL_TEXTURE_2D, gViewPosTex_);
     glUniform1i(glGetUniformLocation(shaders_.aoBlurProg, "uAOTex"), 0);
     glUniform1i(glGetUniformLocation(shaders_.aoBlurProg, "uViewPosTex"), 1);
+    glUniform1f(glGetUniformLocation(shaders_.aoBlurProg, "uFocusZ"), focusZ);
     glUniform2f(glGetUniformLocation(shaders_.aoBlurProg, "uTexelSize"), 1.0f / width3D_, 1.0f / height3D_);
     glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -1951,6 +1976,9 @@ void RemasterRenderer3D::Execute3DPipeline(const melonDS::GPU& gpu, bool allowIn
             glUniform1i(glGetUniformLocation(tp, "uPolyMode"), b.polyMode);
             glUniform1i(glGetUniformLocation(tp, "uIsPerspective"), b.isPerspective ? 1 : 0);
             glUniform1i(glGetUniformLocation(tp, "uFogEnable"), b.fogEnable ? 1 : 0);
+            glUniform1i(glGetUniformLocation(tp, "uUseWBuffer"), (b.isPerspective && b.wBuffer) ? 1 : 0);
+            glUniform1f(glGetUniformLocation(tp, "uWBufferRange"), wBufferRange);
+            glUniform1f(glGetUniformLocation(tp, "uDepthBias"), b.depthEqual ? 0.00030f : 0.00022f);
 
             if (b.texId)
             {
@@ -1990,6 +2018,11 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
                     GL_RGBA_INTEGER, GL_UNSIGNED_BYTE, gpu.Framebuffer[bufIdx][1].get());
 
     bool is3DTop = (gpu.NDS.PowerControl9 & (1u << 15)) != 0;
+    bool bg0Enabled3D = ((gpu.GPU2D_A.DispCnt & (1u << 3)) != 0) &&
+                        ((gpu.GPU2D_A.DispCnt & (1u << 8)) != 0) &&
+                        ((gpu.NDS.PowerControl9 & (1u << 3)) != 0);
+    bool active3D = bg0Enabled3D && lastHad3DGeometry_;
+    lastActive3D_ = active3D;
     if (!useFrontBuffer)
         recent3DTopMask_ = (recent3DTopMask_ << 1) | (is3DTop ? 1u : 0u);
 
@@ -2002,7 +2035,7 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     uint32_t transBits = (last6 ^ (last6 >> 1)) & 0x1Fu;
     int transitions = 0;
     while (transBits) { transitions += static_cast<int>(transBits & 1u); transBits >>= 1; }
-    bool isDual3D = (transitions >= 2 && lastHad3DGeometry_);
+    bool isDual3D = (transitions >= 2 && active3D);
     bool autoMainIsTop = isDual3D ? true : is3DTop;
 
     bool mainIsTop = autoMainIsTop;
@@ -2011,7 +2044,7 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     if (config_.display.swapScreens) mainIsTop = !mainIsTop;
     lastMainIsTop_ = mainIsTop;
 
-    bool mainHas3D = lastHad3DGeometry_ && (isDual3D || (mainIsTop == is3DTop));
+    bool mainHas3D = active3D && (isDual3D || (mainIsTop == is3DTop));
     lastMainIsWidescreen3D_ = config_.display.widescreen3D && mainHas3D;
 
     auto screenHasVisibleContent = [&](int scrIdx) -> bool {
@@ -2042,7 +2075,7 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     // or solid black) so DisplayCompositor auto-hides the empty PiP card instead of covering "Skip >>"!
     {
         int subScr = mainIsTop ? 1 : 0;
-        bool subIs3D = lastHad3DGeometry_ && (isDual3D || (subScr == (is3DTop ? 0 : 1)));
+        bool subIs3D = active3D && (isDual3D || (subScr == (is3DTop ? 0 : 1)));
         bool subHasContent = subIs3D || screenHasVisibleContent(subScr);
         if (subHasContent)
         {
@@ -2058,7 +2091,7 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
             if (++subBlankStreak_ >= 3)
                 subScreenBlank_ = true;
         }
-        bothScreensBlank_ = !lastHad3DGeometry_ && !subHasContent && !screenHasVisibleContent(mainIsTop ? 0 : 1);
+        bothScreensBlank_ = !active3D && !subHasContent && !screenHasVisibleContent(mainIsTop ? 0 : 1);
     }
 
     // Detect cinematic solid black top letterbox bar on main 3D screen (e.g. Oshus cutscene / earthquake)
@@ -2119,7 +2152,7 @@ void RemasterRenderer3D::Composite2DAnd3D(const melonDS::GPU& gpu, bool useFront
     glUniform1i(glGetUniformLocation(cp, "u3DTex"), 1);
     glUniform1f(glGetUniformLocation(cp, "uAspectScale"), aspectScale);
     glUniform1i(glGetUniformLocation(cp, "uHideHUD"), (freeCam_.enabled && freeCam_.hideHUD) ? 1 : 0);
-    glUniform1i(glGetUniformLocation(cp, "uHas3DGeometry"), lastHad3DGeometry_ ? 1 : 0);
+    glUniform1i(glGetUniformLocation(cp, "uHas3DGeometry"), active3D ? 1 : 0);
     glUniform1i(glGetUniformLocation(cp, "uSmooth2D"), config_.graphics.texFilter != TexFilterMode::Nearest ? 1 : 0);
 
     glBindVertexArray(emptyVAO_);

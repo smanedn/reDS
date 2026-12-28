@@ -262,6 +262,7 @@ out float vVertexAO;
 
 uniform mat4 uProj;
 uniform float uSmoothStrength;
+uniform float uMaxSmoothDisp;
 
 vec3 ProjectOntoPlane(vec3 p, vec3 planePt, vec3 planeNormal)
 {
@@ -293,9 +294,10 @@ void main()
     vec3 n1 = normalize(teNormal[1]);
     vec3 n2 = normalize(teNormal[2]);
 
-    vec3 d0 = w0 * ClampDisp(ProjectOntoPlane(pLinear, tePos[0], n0) - pLinear, min(length(pLinear - tePos[0]) * 0.14, 0.022));
-    vec3 d1 = w1 * ClampDisp(ProjectOntoPlane(pLinear, tePos[1], n1) - pLinear, min(length(pLinear - tePos[1]) * 0.14, 0.022));
-    vec3 d2 = w2 * ClampDisp(ProjectOntoPlane(pLinear, tePos[2], n2) - pLinear, min(length(pLinear - tePos[2]) * 0.14, 0.022));
+    float maxDisp = max(uMaxSmoothDisp, 0.022);
+    vec3 d0 = w0 * ClampDisp(ProjectOntoPlane(pLinear, tePos[0], n0) - pLinear, min(length(pLinear - tePos[0]) * 0.14, maxDisp));
+    vec3 d1 = w1 * ClampDisp(ProjectOntoPlane(pLinear, tePos[1], n1) - pLinear, min(length(pLinear - tePos[1]) * 0.14, maxDisp));
+    vec3 d2 = w2 * ClampDisp(ProjectOntoPlane(pLinear, tePos[2], n2) - pLinear, min(length(pLinear - tePos[2]) * 0.14, maxDisp));
 
     vec3 disp = u * d0 + v * d1 + w * d2;
     vec3 finalPos = pLinear + disp * uSmoothStrength;
@@ -336,6 +338,9 @@ uniform int uAlphaTestEnable;
 uniform float uAlphaRef;
 uniform int uIsPerspective;
 uniform int uFogEnable;
+uniform int uUseWBuffer;
+uniform float uWBufferRange;
+uniform float uDepthBias;
 uniform int uIsBillboard;
 
 int TexcoordWrap(int c, int maxc, int mode)
@@ -562,6 +567,11 @@ void main()
         uIsPerspective != 0 ? 1.0 : 0.0,
         uPolyMode == 2 ? 1.0 : 0.0
     );
+
+    if (uUseWBuffer != 0)
+        gl_FragDepth = clamp((-vViewPos.z) / max(uWBufferRange, 1.0) - uDepthBias, 0.0, 0.99999);
+    else
+        gl_FragDepth = gl_FragCoord.z;
 }
 )";
 
@@ -591,6 +601,9 @@ uniform int uAlphaTestEnable;
 uniform float uAlphaRef;
 uniform int uIsPerspective;
 uniform int uFogEnable;
+uniform int uUseWBuffer;
+uniform float uWBufferRange;
+uniform float uDepthBias;
 
 uniform int uFogEnableGlobal;
 uniform vec4 uFogColor;
@@ -717,6 +730,11 @@ void main()
     rgb = rgb / (1.0 + max(rgb - 0.85, vec3(0.0)) * 0.35);
 
     oColor = vec4(clamp(rgb, 0.0, 1.0), col.a);
+
+    if (uUseWBuffer != 0)
+        gl_FragDepth = clamp((-vViewPos.z) / max(uWBufferRange, 1.0) - uDepthBias, 0.0, 0.99999);
+    else
+        gl_FragDepth = gl_FragCoord.z;
 }
 )";
 
@@ -747,6 +765,7 @@ uniform int uAOMode;       // 0=Off, 1=SSAO, 2=MXAO
 uniform float uAODistance; // Directly matches "Occlusion distance" slider (default 1.2)
 uniform float uAOIntensity;
 uniform float uSkyCutoffZ;
+uniform float uFocusZ;
 uniform vec2 uScreenSize;
 
 float InterleavedGradientNoise(vec2 p)
@@ -775,7 +794,7 @@ void main()
     float depth = max(abs(P.z), 0.15);
 
     // Screen-space radius scales naturally with perspective depth and uAODistance
-    float radiusWorld = 0.28 * uAODistance;
+    float radiusWorld = max(0.28, uFocusZ * 0.024) * uAODistance;
     float radiusPx = clamp((radiusWorld / depth) * uScreenSize.y * 0.55, 4.0, 64.0);
     vec2 texelSize = 1.0 / uScreenSize;
 
@@ -838,6 +857,7 @@ out float oAO;
 
 uniform sampler2D uAOTex;
 uniform sampler2D uViewPosTex;
+uniform float uFocusZ;
 uniform vec2 uTexelSize;
 
 void main()
@@ -862,8 +882,9 @@ void main()
             vec2 uv = vUV + vec2(float(x), float(y)) * uTexelSize;
             vec4 sVP = texture(uViewPosTex, uv);
             if (sVP.w < 0.5) continue;
-            float dz = abs(sVP.z - centerZ);
-            float wDepth = exp(-dz * dz * 12.0);
+            float invDepthScale = 1.0 / max(uFocusZ * 0.025, 0.28);
+            float dz = abs(sVP.z - centerZ) * invDepthScale;
+            float wDepth = exp(-dz * dz * 1.6);
             float wSpatial = exp(-float(x * x + y * y) * 0.18);
             float w = wDepth * wSpatial;
             sum += texture(uAOTex, uv).r * w;
@@ -961,7 +982,7 @@ float SampleSunShadow(vec3 origViewPos, vec3 N)
     vec2 smTexel = 1.0 / max(smSize, vec2(512.0));
     float texelWorld = (2.0 * uShadowRadius) / max(smSize.x, 512.0);
     float ndotl = clamp(dot(N, uSunDir), 0.0, 1.0);
-    float normalOffset = clamp(texelWorld * (2.6 + 3.8 * (1.0 - ndotl)), 0.012, 0.14);
+    float normalOffset = clamp(texelWorld * (2.6 + 3.8 * (1.0 - ndotl)), texelWorld * 1.5, texelWorld * 8.0);
     vec4 lp = uLightVP * vec4(origViewPos + N * normalOffset, 1.0);
     vec3 proj = lp.xyz / max(lp.w, 1e-5);
     proj = proj * 0.5 + 0.5;

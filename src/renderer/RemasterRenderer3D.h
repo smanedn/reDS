@@ -46,7 +46,7 @@ public:
     GLuint GetRaw3DTexture() const { return lit3DTex_; }
     int GetInternalWidth() const { return width3D_; }
     int GetInternalHeight() const { return height3D_; }
-    bool Has3DGeometry() const { return lastHad3DGeometry_; }
+    bool Has3DGeometry() const { return lastActive3D_; }
     bool LastMainIsTop() const { return lastMainIsTop_; }
     bool IsMainScreenWidescreen3D() const { return lastMainIsWidescreen3D_; }
     bool IsSubScreenBlank() const { return subScreenBlank_; }
@@ -100,6 +100,7 @@ private:
         bool transDepthWrite = false;
         bool isDistant = false;
         bool castsShadow = true;
+        bool wBuffer = false;
         uint8_t polyID = 0;
         glm::mat4 projMatrix{1.0f};
     };
@@ -197,6 +198,7 @@ private:
     GLuint captureDownscaleTex_ = 0;
 
     bool lastHad3DGeometry_ = false;
+    bool lastActive3D_ = false;
     bool lastMainIsTop_ = true;
     bool lastMainIsWidescreen3D_ = false;
     bool subScreenBlank_ = false;
